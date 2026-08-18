@@ -1,0 +1,35 @@
+engine=httpx  domains=20  max_pages_per_domain=6
+batch sizes: [1, 3, 5, 10]
+
+-> batch_size=1 ...
+   169.8s  79 pages  245 emails  0 browser  peak 123 MB
+
+-> batch_size=3 ...
+   158.9s  70 pages  208 emails  0 browser  peak 117 MB
+
+-> batch_size=5 ...
+   172.4s  40 pages  46 emails  0 browser  peak 116 MB
+
+-> batch_size=10 ...
+   174.4s  34 pages  47 emails  0 browser  peak 112 MB
+
+====================================================================================================
+BATCH-SIZE BENCHMARK  (20 domains)
+====================================================================================================
+batch  total s  s/domain  pages/min  pages  failed  emails  people  browser  peak MB   vs b=1
+---------------------------------------------------------------------------------------------
+    1    169.8       8.5       27.9     79      28     245     227        0      123         
+    3    158.9       7.9       26.4     70      37     208     185        0      117    1.07x
+    5    172.4       8.6       13.9     40      60      46      21        0      116    0.99x
+   10    174.4       8.7       11.7     34      66      47      21        0      112    0.97x
+
+Yield relative to the sequential control (batch=1):
+   batch=3   pages        70 vs 79     (-11.4%)  <-- CHANGED
+   batch=3   emails      208 vs 245    (-15.1%)  <-- CHANGED
+   batch=3   people      185 vs 227    (-18.5%)  <-- CHANGED
+   batch=5   pages        40 vs 79     (-49.4%)  <-- CHANGED
+   batch=5   emails       46 vs 245    (-81.2%)  <-- CHANGED
+   batch=5   people       21 vs 227    (-90.7%)  <-- CHANGED
+   batch=10  pages        34 vs 79     (-57.0%)  <-- CHANGED
+   batch=10  emails       47 vs 245    (-80.8%)  <-- CHANGED
+   batch=10  people       21 vs 227    (-90.7%)  <-- CHANGED

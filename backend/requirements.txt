@@ -1,0 +1,19 @@
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.27
+pydantic>=2.6,<3.0
+pydantic-settings>=2.2
+httpx[http2]>=0.27
+selectolax>=0.3.21
+SQLAlchemy>=2.0,<3.0
+
+# Browser-rendered crawling. Optional at runtime: the application falls back to
+# plain HTTP when it or its browser binaries are absent (CRAWLER_ENGINE=httpx).
+# After installing, run:  python -m playwright install chromium
+crawl4ai==0.9.2
+openpyxl>=3.1
+python-multipart>=0.0.9
+
+# testing
+pytest>=8.0
+pytest-asyncio>=0.23
+respx>=0.21

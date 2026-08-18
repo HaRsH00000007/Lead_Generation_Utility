@@ -1,0 +1,1175 @@
+"""The end-to-end lead generation pipeline.
+
+    URL validation -> fetch source -> detect page type -> parse -> extract
+    candidate links -> discover domains -> build crawl queue -> crawl -> extract
+    contacts -> normalize -> deduplicate -> score -> store -> display
+
+Progress is written to the database as the run proceeds so the UI can poll and
+show a live funnel. Every stage is failure-tolerant: one bad domain, or a
+hundred, cannot abort the run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+
+from ..config import Settings, settings as default_settings
+from ..constants import DomainStatus, EmailType, JobStage, JobStatus, SourceType
+from ..models.job import CrawlPage, DiscoveredDomain, LeadJob, SourcePage
+from ..models.lead import Lead
+from ..scraper.crawler import DomainCrawlResult
+from ..scraper.deduplicator import deduplicate
+from ..scraper.extractor import PageExtraction
+from ..scraper.fetcher import Fetcher
+from ..scraper.normalizer import NormalizedLead, build_leads, company_name_key
+from ..scraper.scorer import is_low_quality, score_all
+from ..scraper.source_analyzer import SearchIntent, relevance_for
+from ..scraper.validators import registrable_domain
+from ..discovery.engine import DiscoveryEngine, DiscoveryOutcome
+from ..discovery.models import BusinessCandidate, InputKind, merge_by_domain
+from ..discovery.url_classifier import UrlKind
+from ..scrapers.profile_resolver import ProfileResolver
+from ..scraper.links import Candidate
+from ..source.models import ParsedSource
+from ..db.session import session_scope
+from .crawl_service import (
+    CrawlProgress,
+    DomainTarget,
+    SourceResult,
+    SourceUnavailableError,
+    analyze_source,
+    crawl_domains,
+    profile_candidates,
+    resolve_domains,
+    targets_from_businesses,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _to_search_intent(structured) -> SearchIntent:
+    """Adapt the discovery engine's StructuredIntent to the crawler's SearchIntent.
+
+    The two describe the same thing at different levels of detail; the crawler
+    predates the discovery engine and only needs the narrower view.
+    """
+    return SearchIntent(
+        raw_query=structured.raw_query,
+        keywords=list(structured.keywords),
+        industry=structured.industry,
+        business_type=structured.business_type,
+        location=structured.location,
+        city=structured.city,
+        state=structured.state,
+        category=structured.business_type or structured.service,
+        confidence=structured.confidence,
+    )
+
+
+def _readable_name_from_domain(domain: str) -> str:
+    """acmelaw-group.com -> 'Acmelaw Group'. A last-resort company label."""
+    if not domain:
+        return ""
+    return domain.split(".")[0].replace("-", " ").replace("_", " ").title()[:200]
+
+
+@dataclass
+class RunOverrides:
+    """Per-run budget overrides supplied with the job request."""
+
+    max_domains: int | None = None
+    max_pages_per_domain: int | None = None
+    max_total_pages: int | None = None
+    min_lead_score: int | None = None
+    keep_role_emails: bool | None = None
+    follow_pagination: bool | None = None
+    max_sources: int | None = None
+    target_leads: int | None = None
+
+    def apply(self, base: Settings) -> Settings:
+        data = base.model_dump()
+        if self.max_domains is not None:
+            data["max_domains_per_run"] = self.max_domains
+        if self.max_pages_per_domain is not None:
+            data["max_pages_per_domain"] = self.max_pages_per_domain
+        if self.max_total_pages is not None:
+            data["max_total_pages"] = self.max_total_pages
+        if self.min_lead_score is not None:
+            data["min_lead_score"] = self.min_lead_score
+        if self.keep_role_emails is not None:
+            data["keep_role_emails"] = self.keep_role_emails
+        if self.follow_pagination is not None:
+            data["crawl_source_pagination"] = self.follow_pagination
+        if self.max_sources is not None:
+            data["discovery_max_sources"] = self.max_sources
+        if self.target_leads is not None:
+            # A lead target implies how wide discovery has to cast: roughly one
+            # crawlable business per lead, with headroom for the many that
+            # publish no contact details at all.
+            data["discovery_target_businesses"] = max(
+                base.discovery_target_businesses, self.target_leads * 3
+            )
+            data["max_domains_per_run"] = max(
+                data["max_domains_per_run"], min(1000, self.target_leads * 2)
+            )
+        return Settings(**data)
+
+
+@dataclass
+class RunCounters:
+    # Source discovery (search-query runs only).
+    queries_generated: int = 0
+    sources_discovered: int = 0
+    sources_scanned: int = 0
+    source_pages_processed: int = 0
+    businesses_discovered: int = 0
+    profiles_discovered: int = 0
+    profiles_fetched: int = 0
+    profiles_resolved: int = 0
+    profiles_failed: int = 0
+    unique_companies: int = 0
+    sources_blocked: int = 0
+    # Link/domain discovery.
+    raw_links_found: int = 0
+    unique_urls: int = 0
+    unique_domains: int = 0
+    relevant_domains: int = 0
+    domains_queued: int = 0
+    domains_crawled: int = 0
+    domains_failed: int = 0
+    domains_blocked: int = 0
+    pages_crawled: int = 0
+    pages_failed: int = 0
+    emails_found: int = 0
+    contacts_found: int = 0
+    role_emails: int = 0
+    duplicates_removed: int = 0
+    low_quality_removed: int = 0
+    final_leads: int = 0
+    failure_breakdown: dict[str, int] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {
+            "queries_generated": self.queries_generated,
+            "sources_discovered": self.sources_discovered,
+            "sources_scanned": self.sources_scanned,
+            "source_pages_processed": self.source_pages_processed,
+            "businesses_discovered": self.businesses_discovered,
+            "profiles_discovered": self.profiles_discovered,
+            "profiles_fetched": self.profiles_fetched,
+            "profiles_resolved": self.profiles_resolved,
+            "profiles_failed": self.profiles_failed,
+            "unique_companies": self.unique_companies,
+            "sources_blocked": self.sources_blocked,
+            "raw_links_found": self.raw_links_found,
+            "unique_urls": self.unique_urls,
+            "unique_domains": self.unique_domains,
+            "relevant_domains": self.relevant_domains,
+            "domains_queued": self.domains_queued,
+            "domains_crawled": self.domains_crawled,
+            "domains_failed": self.domains_failed,
+            "domains_blocked": self.domains_blocked,
+            "pages_crawled": self.pages_crawled,
+            "pages_failed": self.pages_failed,
+            "emails_found": self.emails_found,
+            "contacts_found": self.contacts_found,
+            "role_emails": self.role_emails,
+            "duplicates_removed": self.duplicates_removed,
+            "low_quality_removed": self.low_quality_removed,
+            "final_leads": self.final_leads,
+        }
+
+
+class ExtractionPipeline:
+    """Runs one job from pasted URL to stored leads."""
+
+    def __init__(
+        self,
+        job_id: str,
+        source_url: str = "",
+        *,
+        parsed: ParsedSource | None = None,
+        config: Settings | None = None,
+        overrides: RunOverrides | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ):
+        # A bare source_url still works, so existing callers and tests that
+        # only ever ran direct-URL jobs need no change.
+        if parsed is None:
+            parsed = ParsedSource(url=source_url, kind=InputKind.DIRECT_WEBPAGE)
+        self.job_id = job_id
+        self.parsed = parsed
+        self.source_url = parsed.url or source_url
+        self.overrides = overrides or RunOverrides()
+        self.settings = self.overrides.apply(config or default_settings)
+        self.cancel_event = cancel_event or asyncio.Event()
+        self.counters = RunCounters()
+        self._discovery_report: dict = {}
+        #: Pages fetched before the crawl stage, so the funnel counts them once.
+        self._pages_already_fetched = 0
+        #: Name of the organisation that owns the source page, when the source
+        #: is a single company - used to stop crawled sites inheriting it.
+        self._source_company_name = ""
+        self._db_job_pk: int | None = None
+        self._started = time.perf_counter()
+
+    # -- cancellation ------------------------------------------------------
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    def _raise_if_cancelled(self) -> None:
+        if self.cancelled():
+            raise asyncio.CancelledError()
+
+    # -- main entry point --------------------------------------------------
+    async def run(self) -> None:
+        log = logging.LoggerAdapter(logger, {"job_id": self.job_id})
+        log.info(
+            "job.start job_id=%s source_url=%s limits=%s",
+            self.job_id, self.source_url, self.settings.as_public_dict(),
+        )
+        try:
+            await self._set_status(
+                JobStatus.RUNNING, JobStage.VALIDATING, 2, "Validating source URL..."
+            )
+            async with Fetcher(self.settings) as fetcher:
+                await self._run_pipeline(fetcher)
+        except asyncio.CancelledError:
+            await self._finish_cancelled()
+            raise
+        except SourceUnavailableError as exc:
+            await self._finish_failed(str(exc), exc.code, hint=exc.hint)
+        except Exception as exc:  # pragma: no cover - defensive
+            log.exception("job.failed job_id=%s", self.job_id)
+            await self._finish_failed(f"{type(exc).__name__}: {exc}"[:500], "PIPELINE_ERROR")
+
+    async def _run_pipeline(self, fetcher: Fetcher) -> None:
+        """Route the input, then run the shared crawl-and-extract half.
+
+        The two front halves differ entirely - one fetches a page the user
+        chose, the other discovers pages itself - but from the moment we hold a
+        list of company domains, both runs are identical.
+        """
+        if self.parsed.needs_discovery:
+            targets, source_leads, intent = await self._front_half_discovery(fetcher)
+        else:
+            targets, source_leads, intent = await self._front_half_direct_url(fetcher)
+
+        await self._back_half(fetcher, targets, source_leads, intent)
+
+    # -- front half A: the user gave us a page --------------------------------
+    async def _front_half_direct_url(
+        self, fetcher: Fetcher
+    ) -> tuple[list[DomainTarget], list[NormalizedLead], SearchIntent]:
+        # ---- 1. source ----------------------------------------------------
+        await self._set_status(
+            JobStatus.RUNNING, JobStage.FETCHING_SOURCE, 5, "Fetching source page..."
+        )
+        source = await analyze_source(fetcher, self.source_url, self.settings)
+        self._raise_if_cancelled()
+
+        analysis = source.analysis
+        assert analysis is not None
+        await self._save_source_page(source)
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.ANALYZING_SOURCE,
+            12,
+            f"Source detected as {analysis.source_type.value.replace('_', ' ').title()}.",
+            source_type=analysis.source_type.value,
+            search_intent=analysis.intent.as_dict(),
+        )
+
+        # ---- 2. leads present on the source page itself -------------------
+        source_leads: list[NormalizedLead] = []
+        if source.extraction is not None:
+            source_leads.extend(self._leads_from_source_page(source, source.extraction))
+        for extra_page in source.pagination_pages:
+            from ..scraper.extractor import extract_page
+
+            extra_extraction = extract_page(extra_page, extra_page.url)
+            source_leads.extend(self._leads_from_source_page(source, extra_extraction))
+        if source_leads:
+            self.counters.notes.append(
+                f"{len(source_leads)} contact(s) were published directly on the source page."
+            )
+
+        # ---- 3. domain discovery ------------------------------------------
+        await self._set_status(
+            JobStatus.RUNNING, JobStage.DISCOVERING_LINKS, 18, "Discovering candidate links..."
+        )
+        targets, funnel = resolve_domains(source, self.settings, max_domains=self.overrides.max_domains)
+        self.counters.raw_links_found = funnel["raw_links_found"]
+        self.counters.unique_urls = funnel["unique_urls"]
+        self.counters.unique_domains = funnel["unique_domains"]
+        self.counters.relevant_domains = funnel["relevant_domains"]
+        self.counters.domains_queued = funnel["domains_queued"]
+        if funnel["domains_over_budget"]:
+            self.counters.notes.append(
+                f"{funnel['domains_over_budget']} relevant domain(s) exceeded the "
+                f"{self.settings.max_domains_per_run}-domain budget for this run."
+            )
+        if funnel["domains_discarded_irrelevant"]:
+            self.counters.notes.append(
+                f"{funnel['domains_discarded_irrelevant']} domain(s) scored below the "
+                f"relevance threshold ({self.settings.min_domain_relevance}) and were skipped."
+            )
+
+        await self._save_domains(targets)
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.RESOLVING_DOMAINS,
+            25,
+            f"{len(targets)} company domains queued for crawling.",
+        )
+        self._raise_if_cancelled()
+
+        if not targets and not source_leads:
+            self.counters.notes.append(
+                "No external company domains were found on this page. It may be a single "
+                "company website rather than a directory, or the links may be rendered by JavaScript."
+            )
+
+        # The source page and its pagination were already fetched.
+        self._pages_already_fetched = 1 + len(source.pagination_pages)
+        self._source_company_name = source.extraction.company_name if source.extraction else ""
+
+        # ---- 3b. directory profile resolution -----------------------------
+        # A listing that links each business to its own profile page on the
+        # directory exposes almost no external domains to link-based discovery.
+        # Opening those profiles is where the company websites actually come
+        # from. Costs nothing on a page that has no profile links.
+        extra_targets, profile_leads = await self._resolve_source_profiles(
+            fetcher, source, existing=[t.domain for t in targets]
+        )
+        if extra_targets:
+            targets.extend(extra_targets)
+            self.counters.domains_queued = len(targets)
+            await self._save_domains(extra_targets)
+        source_leads.extend(profile_leads)
+
+        return targets, source_leads, source.intent
+
+    async def _resolve_source_profiles(
+        self, fetcher: Fetcher, source: SourceResult, *, existing: list[str]
+    ) -> tuple[list[DomainTarget], list[NormalizedLead]]:
+        """Open the directory profile pages linked from the pasted listing."""
+        if not self.settings.resolve_directory_profiles:
+            return [], []
+
+        candidates = profile_candidates(source, self.settings)
+        if not candidates:
+            return [], []
+
+        self.counters.profiles_discovered = len(candidates)
+        budget = self.settings.discovery_max_profile_fetches
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.RESOLVING_PROFILES,
+            20,
+            f"Opening {min(len(candidates), budget)} directory profile page(s) to find company websites...",
+            counters={"profiles_discovered": len(candidates)},
+        )
+
+        resolver = ProfileResolver(fetcher, config=self.settings, intent=source.intent)
+        resolved = await resolver.resolve_many(
+            candidates, limit=budget, should_stop=self.cancelled
+        )
+        self._raise_if_cancelled()
+
+        self.counters.profiles_fetched = sum(1 for r in resolved if r.fetched)
+        self.counters.profiles_resolved = sum(1 for r in resolved if r.resolved)
+        self.counters.profiles_failed = sum(1 for r in resolved if not r.fetched)
+        self._pages_already_fetched += self.counters.profiles_fetched
+
+        if len(candidates) > budget:
+            self.counters.notes.append(
+                f"{len(candidates) - budget} directory profile(s) were left unopened by the "
+                f"{budget}-profile budget for this run."
+            )
+        if self.counters.profiles_fetched and not self.counters.profiles_resolved:
+            self.counters.notes.append(
+                f"{self.counters.profiles_fetched} profile page(s) were read but published no "
+                "external company website, so no domain could be crawled from them."
+            )
+
+        merged = merge_by_domain(candidates)
+        source_domain = registrable_domain(source.final_url)
+        remaining = max(0, (self.overrides.max_domains or self.settings.max_domains_per_run)
+                        - len(existing))
+        targets = targets_from_businesses(
+            merged,
+            self.settings,
+            exclude_domains={source_domain, *existing},
+            limit=remaining,
+        )
+        self.counters.businesses_discovered = len(candidates)
+        self.counters.unique_companies = len({b.domain for b in merged if b.domain})
+
+        # Contacts printed on the profile pages themselves.
+        leads: list[NormalizedLead] = []
+        for entry in resolved:
+            if entry.extraction is None or not entry.domain:
+                continue
+            leads.extend(self._leads_from_profile(entry, source.intent))
+
+        return targets, leads
+
+    def _leads_from_profile(self, profile, intent: SearchIntent) -> list[NormalizedLead]:
+        """Contacts published on a directory profile page.
+
+        Only addresses on the company's *own* domain are accepted. A Chambers
+        profile prints the directory's editorial contact
+        (``cait.evans@chambers.com``) on every firm's page; attributing that to
+        each firm would manufacture dozens of wrong leads.
+        """
+        built = build_leads(
+            profile.extraction,
+            source_url=profile.source_url or self.source_url,
+            discovered_from_url=profile.profile_url,
+            company_name=profile.company_name,
+            company_domain=profile.domain,
+            industry=intent.industry,
+            relevance=60,
+            relevance_reasons=["directory_profile"],
+            keep_role_emails=self.settings.keep_role_emails,
+            intent_city=intent.city,
+            intent_state=intent.state,
+        )
+        out: list[NormalizedLead] = []
+        for lead in built:
+            email_domain = registrable_domain(lead.email.split("@")[-1])
+            if email_domain != profile.domain:
+                continue
+            lead.page_kind = "directory_profile"
+            lead.profile_page_url = profile.profile_url
+            self._stamp_provenance(
+                lead,
+                source_type=UrlKind.DIRECTORY_PROFILE.value,
+                source_name=profile.source_name,
+                directory_profile_url=profile.profile_url,
+                company_website=profile.website_url,
+                discovered_at=profile.resolved_at,
+            )
+            out.append(lead)
+        return out
+
+    # -- front half B: we discover the sources ourselves ----------------------
+    async def _front_half_discovery(
+        self, fetcher: Fetcher
+    ) -> tuple[list[DomainTarget], list[NormalizedLead], SearchIntent]:
+        """Find public sources for the query, mine them, and queue the companies.
+
+        Nothing here touches a search engine. For a SEARCH_URL input the query
+        was already lifted out of the URL before the job was created, so the
+        engine is never requested and there is nothing to bypass.
+        """
+        structured = self.parsed.intent
+        intent = _to_search_intent(structured)
+
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.PARSING_INTENT,
+            4,
+            f'Search intent: "{self.parsed.query}".',
+            source_type=self.parsed.kind.value,
+            search_intent=structured.as_dict(),
+        )
+
+        engine = DiscoveryEngine(fetcher, config=self.settings, intent=structured)
+        plan = engine.plan(structured)
+        self.counters.queries_generated = len(plan.variations)
+        self.counters.sources_discovered = len(plan.sources)
+
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.SELECTING_SOURCES,
+            10,
+            f"{len(plan.variations)} query variations across {len(plan.sources)} public source(s).",
+        )
+        self._raise_if_cancelled()
+
+        if not plan.sources:
+            self.counters.notes.extend(plan.notes)
+            self._discovery_report = plan.as_dict()
+            return [], [], intent
+
+        async def on_progress(stats) -> None:
+            self.counters.sources_scanned = stats.sources_scanned
+            self.counters.source_pages_processed = stats.pages_processed
+            self.counters.businesses_discovered = stats.businesses_discovered
+            self.counters.unique_companies = stats.unique_businesses
+            self.counters.sources_blocked = stats.blocked_sources
+            scanned, total = stats.sources_scanned, max(1, len(plan.tasks))
+            await self._set_status(
+                JobStatus.RUNNING,
+                JobStage.SCANNING_SOURCES,
+                min(24, 12 + int(12 * scanned / total)),
+                f"Scanning public sources... {scanned}/{total} pages, "
+                f"{stats.unique_businesses} businesses found.",
+                counters={
+                    "sources_scanned": stats.sources_scanned,
+                    "source_pages_processed": stats.pages_processed,
+                    "businesses_discovered": stats.businesses_discovered,
+                    "unique_companies": stats.unique_businesses,
+                    "sources_blocked": stats.blocked_sources,
+                },
+            )
+
+        outcome = await engine.discover(
+            structured,
+            target_businesses=self.settings.discovery_target_businesses,
+            on_progress=on_progress,
+            should_stop=self.cancelled,
+        )
+        self._raise_if_cancelled()
+
+        self.counters.queries_generated = outcome.stats.queries_generated
+        self.counters.sources_discovered = outcome.stats.sources_selected
+        self.counters.sources_scanned = outcome.stats.sources_scanned
+        self.counters.source_pages_processed = outcome.stats.pages_processed
+        self.counters.businesses_discovered = outcome.stats.businesses_discovered
+        self.counters.unique_companies = outcome.stats.unique_businesses
+        self.counters.sources_blocked = outcome.stats.blocked_sources
+        self.counters.profiles_discovered = outcome.stats.profiles_discovered
+        self.counters.profiles_fetched = outcome.stats.profiles_fetched
+        self.counters.profiles_resolved = outcome.stats.profiles_resolved
+        self.counters.profiles_failed = outcome.stats.profiles_failed
+        self.counters.unique_domains = outcome.stats.unique_domains
+        self.counters.relevant_domains = outcome.stats.relevant_domains
+        self.counters.notes.extend(outcome.notes)
+        self._discovery_report = outcome.as_dict()
+        self._pages_already_fetched = outcome.stats.pages_processed + outcome.stats.profiles_fetched
+
+        await self._save_discovery_sources(outcome)
+
+        # Contacts printed on the listing pages themselves.
+        source_leads = self._leads_from_discovery(outcome, structured)
+        if source_leads:
+            self.counters.notes.append(
+                f"{len(source_leads)} contact(s) were published directly on the "
+                "source listing pages."
+            )
+
+        targets = self._targets_from_businesses(outcome)
+        self.counters.domains_queued = len(targets)
+        await self._save_domains(targets)
+
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.RESOLVING_DOMAINS,
+            25,
+            f"{len(targets)} company websites queued from {outcome.stats.sources_scanned} source page(s).",
+        )
+
+        if not targets and not source_leads:
+            self.counters.notes.append(
+                "The discovered sources listed no company websites that could be crawled."
+            )
+        return targets, source_leads, intent
+
+    def _targets_from_businesses(self, outcome: DiscoveryOutcome) -> list[DomainTarget]:
+        """Turn discovered businesses into crawl targets, best first."""
+        limit = self.overrides.max_domains or self.settings.max_domains_per_run
+        targets: list[DomainTarget] = []
+        seen: set[str] = set()
+
+        for business in outcome.businesses:
+            if not business.domain or business.domain in seen:
+                continue
+            if business.relevance < self.settings.min_domain_relevance:
+                continue
+            seen.add(business.domain)
+            seeds = [business.website_url] if business.website_url else []
+            targets.append(
+                DomainTarget(
+                    domain=business.domain,
+                    candidates=[
+                        Candidate(url=url, domain=business.domain, host=business.domain,
+                                  anchor_text=business.company_name, relevance=business.relevance,
+                                  source_url=business.source_url, is_external=True)
+                        for url in seeds
+                    ],
+                    relevance=business.relevance,
+                    relevance_reasons=list(business.relevance_reasons),
+                    anchor_text=business.company_name,
+                    discovered_from_url=business.profile_url or business.source_url,
+                    link_relevance=business.relevance,
+                    source_type=business.source_type.value,
+                    source_name=business.source_name,
+                    source_names=list(business.source_names) or (
+                        [business.source_name] if business.source_name else []
+                    ),
+                    discovered_at=business.discovered_at,
+                    profile_url=business.profile_url,
+                )
+            )
+            if len(targets) >= limit:
+                over = sum(
+                    1 for b in outcome.businesses
+                    if b.domain and b.domain not in seen
+                    and b.relevance >= self.settings.min_domain_relevance
+                )
+                if over:
+                    self.counters.notes.append(
+                        f"{over} further company domain(s) were discovered but exceeded "
+                        f"the {limit}-domain budget for this run."
+                    )
+                break
+        return targets
+
+    def _leads_from_discovery(
+        self, outcome: DiscoveryOutcome, structured
+    ) -> list[NormalizedLead]:
+        """Contacts published on the discovered listing pages themselves."""
+        leads: list[NormalizedLead] = []
+        for source_url, source_name, source_type, extraction in outcome.page_extractions:
+            source_domain = registrable_domain(source_url)
+            built = build_leads(
+                extraction,
+                source_url=source_url,
+                discovered_from_url=source_url,
+                company_name="",
+                company_domain="",
+                industry=structured.industry,
+                relevance=55,
+                relevance_reasons=["source_listing_page"],
+                keep_role_emails=self.settings.keep_role_emails,
+                intent_city=structured.city,
+                intent_state=structured.state,
+            )
+            for lead in built:
+                email_domain = registrable_domain(lead.email.split("@")[-1])
+                # The directory's own address is not a prospect.
+                if email_domain and email_domain == source_domain:
+                    continue
+                lead.company_domain = email_domain
+                lead.website = f"https://{email_domain}" if email_domain else ""
+                lead.page_kind = "directory_listing"
+                self._stamp_provenance(
+                    lead,
+                    source_type=getattr(source_type, "value", str(source_type)),
+                    source_name=source_name,
+                    company_website=lead.website,
+                )
+                leads.append(lead)
+        return leads
+
+    async def _save_discovery_sources(self, outcome: DiscoveryOutcome) -> None:
+        """Record every source page we opened, for provenance and debugging."""
+        def write() -> None:
+            with session_scope() as session:
+                pk = self._job_pk(session)
+                for task in outcome.tasks[:200]:
+                    session.add(
+                        SourcePage(
+                            job_id=pk,
+                            url=task.url,
+                            final_url=task.url,
+                            domain=registrable_domain(task.url),
+                            source_type=task.source_type.value,
+                            title=task.source_name,
+                            description=task.query,
+                            fetch_status="",
+                        )
+                    )
+
+        await asyncio.to_thread(write)
+
+    # -- the shared half ------------------------------------------------------
+    async def _back_half(
+        self,
+        fetcher: Fetcher,
+        targets: list[DomainTarget],
+        source_leads: list[NormalizedLead],
+        intent: SearchIntent,
+    ) -> None:
+        # ---- 4. crawl ------------------------------------------------------
+        collected: list[NormalizedLead] = list(source_leads)
+        progress = CrawlProgress()
+
+        async def on_domain_done(target: DomainTarget, result: DomainCrawlResult, prog: CrawlProgress) -> None:
+            leads = self._leads_from_domain(intent, target, result)
+            collected.extend(leads)
+            await self._persist_domain_result(target, result, len(leads))
+            done, total = prog.domains_done, max(1, prog.domains_total)
+            pct = 25 + int(60 * done / total)
+            await self._set_status(
+                JobStatus.RUNNING,
+                JobStage.CRAWLING,
+                min(85, pct),
+                f"Crawling websites... {done}/{total} domains, {prog.pages_crawled} pages, {prog.emails_found} emails found.",
+                counters={
+                    "domains_crawled": prog.domains_crawled,
+                    "domains_failed": prog.domains_failed,
+                    "domains_blocked": prog.domains_blocked,
+                    "pages_crawled": prog.pages_crawled,
+                    "pages_failed": prog.pages_failed,
+                    "emails_found": prog.emails_found,
+                },
+                failure_breakdown=dict(prog.failures),
+            )
+
+        if targets:
+            await self._set_status(
+                JobStatus.RUNNING, JobStage.CRAWLING, 26, f"Crawling {len(targets)} company websites..."
+            )
+            await crawl_domains(
+                fetcher,
+                targets,
+                self.settings,
+                intent=intent,
+                max_pages_per_domain=self.settings.max_pages_per_domain,
+                total_page_budget=self.settings.max_total_pages,
+                on_domain_done=on_domain_done,
+                should_stop=self.cancelled,
+                progress=progress,
+            )
+
+        self.counters.domains_crawled = progress.domains_crawled
+        self.counters.domains_failed = progress.domains_failed
+        self.counters.domains_blocked = progress.domains_blocked
+        self.counters.pages_crawled = progress.pages_crawled + self._pages_already_fetched
+        self.counters.pages_failed = progress.pages_failed
+        self.counters.failure_breakdown = dict(progress.failures)
+        self.counters.emails_found = len(collected)
+        self.counters.role_emails = sum(
+            1 for lead in collected if lead.email_type == EmailType.ROLE.value
+        )
+        self.counters.contacts_found = sum(1 for lead in collected if lead.full_name)
+
+        self._raise_if_cancelled()
+
+        # ---- 5. normalize / dedupe / score --------------------------------
+        await self._set_status(
+            JobStatus.RUNNING, JobStage.NORMALIZING, 88,
+            f"Cleaning and deduplicating {len(collected)} records...",
+        )
+        dedupe_result = deduplicate(collected)
+        self.counters.duplicates_removed = dedupe_result.duplicates_removed
+
+        await self._set_status(JobStatus.RUNNING, JobStage.SCORING, 92, "Scoring leads...")
+        scored = score_all(dedupe_result.leads)
+
+        minimum = self.settings.min_lead_score
+        kept = [lead for lead in scored if not is_low_quality(lead, minimum)]
+        self.counters.low_quality_removed = len(scored) - len(kept)
+        kept.sort(key=lambda l: (-l.lead_score, -l.relevance_score, l.company_domain, l.email))
+        self.counters.final_leads = len(kept)
+
+        # ---- 6. store ------------------------------------------------------
+        await self._set_status(
+            JobStatus.RUNNING, JobStage.STORING, 96, f"Storing {len(kept)} leads..."
+        )
+        await asyncio.to_thread(self._store_leads, kept)
+
+        await self._finish_completed()
+
+    # -- lead construction --------------------------------------------------
+    def _leads_from_source_page(self, source: SourceResult, extraction: PageExtraction) -> list[NormalizedLead]:
+        """Contacts published directly on the pasted page.
+
+        Directories frequently list emails inline; ignoring them would throw
+        away some of the best leads in the run.
+        """
+        intent = source.intent
+        relevance, reasons = relevance_for(
+            intent,
+            company_name=extraction.company_name,
+            domain=extraction.company_domain,
+            text=extraction.description,
+        )
+        # A source-page email belongs to the listed business, not to the
+        # directory, so we take the company identity from the email domain.
+        # When the pasted page IS a company (not a directory listing many), its
+        # own addresses are the prospects, so they must not be filtered out.
+        source_type = source.analysis.source_type if source.analysis else SourceType.UNKNOWN
+        single_org = source_type in (
+            SourceType.COMPANY_WEBSITE,
+            SourceType.COMPANY_LISTING,
+            SourceType.PROFESSIONAL_LISTING,
+            SourceType.UNKNOWN,
+        )
+
+        leads: list[NormalizedLead] = []
+        for lead in build_leads(
+            extraction,
+            source_url=self.source_url,
+            discovered_from_url=source.final_url,
+            company_name="",
+            company_domain="",
+            industry=intent.industry,
+            relevance=relevance,
+            relevance_reasons=reasons,
+            keep_role_emails=self.settings.keep_role_emails,
+            intent_city=intent.city,
+            intent_state=intent.state,
+        ):
+            email_domain = registrable_domain(lead.email.split("@")[-1])
+            source_domain = registrable_domain(source.final_url)
+            if email_domain and email_domain == source_domain and not single_org:
+                # A directory's own address is not a prospect.
+                continue
+            lead.company_domain = email_domain
+            lead.website = f"https://{email_domain}" if email_domain else ""
+            lead.page_kind = "other" if single_org else "directory_listing"
+            self._stamp_provenance(
+                lead,
+                source_type=source_type.value,
+                source_name=registrable_domain(source.final_url),
+                company_website=lead.website,
+            )
+            leads.append(lead)
+        return leads
+
+    def _leads_from_domain(
+        self, intent: SearchIntent, target: DomainTarget, result: DomainCrawlResult
+    ) -> list[NormalizedLead]:
+        leads: list[NormalizedLead] = []
+        company_name = result.company_name or target.anchor_text
+
+        # A crawled company must never inherit the directory's own name. Partner
+        # or member-benefit landing pages often echo it in their title, and an
+        # anchor on the source page can too.
+        owner = self._source_company_name
+        if company_name and owner and company_name_key(company_name) == company_name_key(owner):
+            company_name = ""
+        if not company_name:
+            company_name = _readable_name_from_domain(target.domain)
+
+        website = f"https://{target.domain}" if target.domain else ""
+        for extraction in result.extractions:
+            built = build_leads(
+                extraction,
+                source_url=self.source_url or target.discovered_from_url,
+                discovered_from_url=target.discovered_from_url,
+                company_name=company_name,
+                company_domain=target.domain,
+                industry=intent.industry,
+                relevance=result.relevance,
+                relevance_reasons=result.relevance_reasons,
+                keep_role_emails=self.settings.keep_role_emails,
+                intent_city=intent.city,
+                intent_state=intent.state,
+            )
+            for lead in built:
+                self._stamp_provenance(
+                    lead,
+                    source_type=target.source_type,
+                    source_name=target.source_name,
+                    source_names=target.source_names,
+                    directory_profile_url=target.profile_url,
+                    company_website=lead.website or website,
+                    discovered_at=target.discovered_at,
+                )
+            leads.extend(built)
+        return leads
+
+    @staticmethod
+    def _stamp_provenance(
+        lead: NormalizedLead,
+        *,
+        source_type: str = "",
+        source_name: str = "",
+        source_names: list[str] | None = None,
+        directory_profile_url: str = "",
+        company_website: str = "",
+        discovered_at: str = "",
+    ) -> None:
+        """Record how this lead was found. Never overwrites a value already set."""
+        if source_type and not lead.source_type:
+            lead.source_type = source_type
+        if source_name and not lead.source_name:
+            lead.source_name = source_name
+        if directory_profile_url and not lead.directory_profile_url:
+            lead.directory_profile_url = directory_profile_url
+        if company_website and not lead.company_website:
+            lead.company_website = company_website
+        for name in (source_names or ([source_name] if source_name else [])):
+            if name and name not in lead.discovery_sources:
+                lead.discovery_sources.append(name)
+        lead.discovered_at = lead.discovered_at or discovered_at or _utc_now_iso()
+
+    # -- persistence --------------------------------------------------------
+    def _job_pk(self, session) -> int:
+        if self._db_job_pk is None:
+            row = session.execute(
+                select(LeadJob.id).where(LeadJob.job_id == self.job_id)
+            ).scalar_one()
+            self._db_job_pk = row
+        return self._db_job_pk
+
+    async def _set_status(
+        self,
+        status: JobStatus,
+        stage: JobStage,
+        progress: int,
+        message: str,
+        *,
+        source_type: str | None = None,
+        search_intent: dict | None = None,
+        counters: dict | None = None,
+        failure_breakdown: dict | None = None,
+    ) -> None:
+        def write() -> None:
+            with session_scope() as session:
+                job = session.execute(
+                    select(LeadJob).where(LeadJob.job_id == self.job_id)
+                ).scalar_one_or_none()
+                if job is None:
+                    return
+                job.status = status.value
+                job.stage = stage.value
+                job.progress = max(0, min(100, progress))
+                job.status_message = message
+                if source_type is not None:
+                    job.source_type = source_type
+                if search_intent is not None:
+                    job.search_intent = search_intent
+                if failure_breakdown is not None:
+                    job.failure_breakdown = failure_breakdown
+                for key, value in (counters or {}).items():
+                    setattr(job, key, value)
+                # Keep the funnel fields that the pipeline owns in sync.
+                for key in ("raw_links_found", "unique_urls", "unique_domains", "relevant_domains", "domains_queued"):
+                    setattr(job, key, getattr(self.counters, key))
+                job.notes = list(self.counters.notes)
+
+        await asyncio.to_thread(write)
+
+    async def _save_source_page(self, source: SourceResult) -> None:
+        def write() -> None:
+            with session_scope() as session:
+                pk = self._job_pk(session)
+                analysis = source.analysis
+                fetch = source.fetch
+                session.add(
+                    SourcePage(
+                        job_id=pk,
+                        url=source.url,
+                        final_url=source.final_url,
+                        domain=registrable_domain(source.final_url),
+                        source_type=analysis.source_type.value if analysis else SourceType.UNKNOWN.value,
+                        fetch_status=fetch.status.value if fetch else "",
+                        http_status=fetch.http_status if fetch else None,
+                        title=analysis.title if analysis else "",
+                        description=analysis.description if analysis else "",
+                        links_found=source.raw_link_count,
+                        domains_found=len({c.domain for c in source.candidates}),
+                        signals=list(analysis.detected_signals) if analysis else [],
+                    )
+                )
+                for extra in source.pagination_pages:
+                    session.add(
+                        SourcePage(
+                            job_id=pk,
+                            url=extra.url,
+                            final_url=extra.url,
+                            domain=registrable_domain(extra.url),
+                            source_type=analysis.source_type.value if analysis else SourceType.UNKNOWN.value,
+                            fetch_status="OK",
+                            is_pagination=True,
+                        )
+                    )
+                job = session.get(LeadJob, pk)
+                if job is not None:
+                    job.source_domain = registrable_domain(source.final_url)
+
+        await asyncio.to_thread(write)
+
+    async def _save_domains(self, targets: list[DomainTarget]) -> None:
+        def write() -> None:
+            with session_scope() as session:
+                pk = self._job_pk(session)
+                session.add_all(
+                    [
+                        DiscoveredDomain(
+                            job_id=pk,
+                            domain=target.domain,
+                            status=DomainStatus.QUEUED.value,
+                            company_name=target.anchor_text[:255],
+                            discovered_from_url=target.discovered_from_url,
+                            anchor_text=target.anchor_text[:500],
+                            link_relevance=target.link_relevance,
+                            relevance_score=target.relevance,
+                            relevance_reasons=list(target.relevance_reasons),
+                            candidate_urls=[c.url for c in target.candidates[:8]],
+                        )
+                        for target in targets
+                    ]
+                )
+
+        await asyncio.to_thread(write)
+
+    async def _persist_domain_result(
+        self, target: DomainTarget, result: DomainCrawlResult, leads_found: int
+    ) -> None:
+        def write() -> None:
+            with session_scope() as session:
+                pk = self._job_pk(session)
+                row = session.execute(
+                    select(DiscoveredDomain).where(
+                        DiscoveredDomain.job_id == pk, DiscoveredDomain.domain == target.domain
+                    )
+                ).scalar_one_or_none()
+                if row is not None:
+                    row.status = result.status.value
+                    row.pages_crawled = result.pages_fetched
+                    row.pages_failed = result.pages_failed
+                    row.emails_found = result.emails_found
+                    row.leads_found = leads_found
+                    row.failure_breakdown = dict(result.failures)
+                    row.error = result.error[:500]
+                    if result.company_name:
+                        row.company_name = result.company_name[:255]
+                    if result.relevance:
+                        row.relevance_score = result.relevance
+
+                session.add_all(
+                    [
+                        CrawlPage(
+                            job_id=pk,
+                            domain_id=row.id if row is not None else None,
+                            url=extraction.url,
+                            domain=target.domain,
+                            page_kind=extraction.page_kind,
+                            status="OK",
+                            emails_found=len(extraction.emails),
+                            people_found=len(extraction.people),
+                        )
+                        for extraction in result.extractions
+                    ]
+                )
+
+        await asyncio.to_thread(write)
+
+    def _store_leads(self, leads: list[NormalizedLead]) -> None:
+        """Bulk-insert the final leads in one transaction."""
+        if not leads:
+            return
+        with session_scope() as session:
+            pk = self._job_pk(session)
+            rows = []
+            seen: set[str] = set()
+            for lead in leads:
+                key = lead.email.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append(
+                    Lead(
+                        job_id=pk,
+                        email=lead.email,
+                        email_type=lead.email_type,
+                        first_name=lead.first_name[:120],
+                        last_name=lead.last_name[:120],
+                        full_name=lead.full_name[:200],
+                        job_title=lead.job_title[:200],
+                        company_name=lead.company_name[:255],
+                        company_domain=lead.company_domain[:255],
+                        website=lead.website,
+                        phone=lead.phone[:64],
+                        mobile=lead.mobile[:64],
+                        linkedin_url=lead.linkedin_url,
+                        facebook_url=lead.facebook_url,
+                        instagram_url=lead.instagram_url,
+                        x_url=lead.x_url,
+                        youtube_url=lead.youtube_url,
+                        address=lead.address,
+                        city=lead.city[:120],
+                        state=lead.state[:120],
+                        country=lead.country[:120],
+                        postal_code=lead.postal_code[:32],
+                        industry=lead.industry[:120],
+                        business_category=lead.business_category[:120],
+                        description=lead.description,
+                        source_url=lead.source_url,
+                        source_domain=lead.source_domain[:255],
+                        source_type=lead.source_type[:32],
+                        source_name=lead.source_name[:160],
+                        discovery_sources=lead.discovery_sources[:20],
+                        directory_profile_url=lead.directory_profile_url,
+                        company_website=lead.company_website,
+                        discovered_at=lead.discovered_at[:40],
+                        discovered_from_url=lead.discovered_from_url,
+                        contact_page_url=lead.contact_page_url,
+                        profile_page_url=lead.profile_page_url,
+                        page_kind=lead.page_kind[:32],
+                        all_source_urls=lead.all_source_urls[:20],
+                        extraction_method=lead.extraction_method[:32],
+                        association=lead.association[:48],
+                        extraction_timestamp=lead.extraction_timestamp[:40],
+                        lead_score=lead.lead_score,
+                        score_reasons=lead.score_reasons,
+                        relevance_score=lead.relevance_score,
+                        relevance_reasons=lead.relevance_reasons,
+                        confidence=lead.confidence,
+                        is_inferred_email=lead.is_inferred_email,
+                        inferred_email=lead.inferred_email[:320],
+                    )
+                )
+            session.add_all(rows)
+
+    # -- terminal states ----------------------------------------------------
+    async def _finalize(self, status: JobStatus, message: str, error: str = "", error_code: str = "") -> None:
+        runtime = time.perf_counter() - self._started
+
+        def write() -> None:
+            with session_scope() as session:
+                job = session.execute(
+                    select(LeadJob).where(LeadJob.job_id == self.job_id)
+                ).scalar_one_or_none()
+                if job is None:
+                    return
+                job.status = status.value
+                job.stage = JobStage.DONE.value
+                job.progress = 100 if status is JobStatus.COMPLETED else job.progress
+                job.status_message = message
+                job.error = error
+                job.error_code = error_code
+                job.finished_at = datetime.now(timezone.utc)
+                job.runtime_seconds = round(runtime, 2)
+                job.failure_breakdown = dict(self.counters.failure_breakdown)
+                job.notes = list(self.counters.notes)
+                if self._discovery_report:
+                    job.discovery_report = self._discovery_report
+                for key, value in self.counters.as_dict().items():
+                    setattr(job, key, value)
+
+        await asyncio.to_thread(write)
+        logger.info(
+            "job.finish job_id=%s status=%s runtime=%.1fs funnel=%s",
+            self.job_id, status.value, runtime, self.counters.as_dict(),
+        )
+
+    async def _finish_completed(self) -> None:
+        count = self.counters.final_leads
+        message = (
+            f"Completed. {count} lead{'s' if count != 1 else ''} extracted from "
+            f"{self.counters.domains_crawled} domain(s)."
+        )
+        if count == 0:
+            message = (
+                "Completed, but no public contact details were found on the pages that "
+                "could be crawled."
+            )
+        await self._finalize(JobStatus.COMPLETED, message)
+
+    async def _finish_failed(self, error: str, code: str, hint: str = "") -> None:
+        if hint:
+            self.counters.notes.append(hint)
+        await self._finalize(JobStatus.FAILED, error, error=error, error_code=code)
+
+    async def _finish_cancelled(self) -> None:
+        await self._finalize(JobStatus.CANCELLED, "Job cancelled by user.")

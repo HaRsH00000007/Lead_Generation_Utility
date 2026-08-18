@@ -1,0 +1,118 @@
+==============================================================================
+CHAMBERS PROFILE-RESOLUTION BENCHMARK
+URL: https://www.chambers-associate.com/law-firms/new-yorks-top-law-firms
+==============================================================================
+
+BEFORE - link-only discovery (what the crawler saw previously)
+  fetch status.............................. OK
+  classified as............................. DIRECTORY
+  classification signals.................... many_profile_links:82
+  candidate links........................... 322
+  EXTERNAL COMPANY DOMAINS.................. 2
+  internal profile links seen............... 82
+
+AFTER - profile resolution
+  listing pages processed................... 1
+  profile pages discovered.................. 82
+  profile pages fetched..................... 70
+  profile pages failed...................... 12
+  profiles yielding a website............... 37
+  UNIQUE COMPANY DOMAINS.................... 37
+  elapsed................................... 404.8s
+
+  Company domains discovered:
+      1. alston.com
+      2. arnoldporter.com
+      3. bakerbotts.com
+      4. bracewell.com
+      5. cahill.com
+      6. cliffordchance.com
+      7. cov.com
+      8. cozen.com
+      9. cravath.com
+     10. davispolk.com
+     11. dechert.com
+     12. foleyhoag.com
+     13. foleyrecruiting.com
+     14. fr.com
+     15. goodwinlaw.com
+     16. goulstonstorrs.com
+     17. gtlaw.com
+     18. hsgllp.com
+     19. katten.com
+     20. kslaw.com
+     21. linklaters.com
+     22. lw.com
+     23. milbank.com
+     24. mofo.com
+     25. nortonrosefulbright.com
+     26. paulweiss.com
+     27. pillsburylaw.com
+     28. proskauer.com
+     29. reedsmith.com
+     30. sewkis.com
+     31. stblaw.com
+     32. sullcrom.com
+     33. vedder.com
+     34. velaw.com
+     35. venable.com
+     36. wilmerhale.com
+     37. wsgr.com
+
+  Not resolved (45):
+    - Cleary                                             no website on profile
+    - clifford-chance                                    no website on profile
+    - Freshfields                                        HTTP_404
+    - Gibson Dunn                                        no website on profile
+    - Morgan Lewis                                       no website on profile
+    - White & Case                                       no website on profile
+    - Allen & Overy                                      no website on profile
+    - Hogan Lovells                                      no website on profile
+    - Jones Day                                          no website on profile
+    - Sidley Austin                                      no website on profile
+    - Skadden                                            no website on profile
+    - Weil                                               no website on profile
+    - Debevoise                                          no website on profile
+    - Cadwalader                                         no website on profile
+    - Shearman & Sterling                                HTTP_5XX
+
+FULL PIPELINE - crawling the discovered company websites
+  job benchmark-8382df77 -> COMPLETED in 334.9s
+
+  listing pages discovered.................. 0
+  profile pages discovered.................. 82
+  profile pages fetched..................... 70
+  company websites extracted................ 37
+  unique company domains.................... 37
+  domains queued............................ 39
+  company domains crawled................... 26
+  domains failed............................ 6
+  pages crawled............................. 215
+  emails discovered......................... 265
+  people discovered......................... 197
+  role addresses............................ 14
+  duplicates removed........................ 91
+  low quality removed....................... 0
+  FINAL LEADS............................... 174
+  phones discovered......................... 153
+  leads with a person's name................ 140
+
+  Run notes:
+    - 1 contact(s) were published directly on the source page.
+
+  Sample leads:
+    amiller@milbank.com                            Atara Miller             milbank.com
+    edweck@milbank.com                             Erwin Dweck              milbank.com
+    salter@milbank.com                             Stuart Alter             milbank.com
+    paolo.sersale@cliffordchance.com               Paolo Sersale            cliffordchance.com
+    katie.moss@davispolk.com                       Katie Moss               davispolk.com
+    arifa.abrahim@cliffordchance.com               Arifa Abrahim            cliffordchance.com
+    jkurtzberg@cahill.com                          Joel Kurtzberg           cahill.com
+    mo.al-shukairy@cliffordchance.com              Mohammed Al-Shukairy     cliffordchance.com
+    aysh.chaudhry@ashcliffordchance.com            Aysh Ahmed Chaudhry      cliffordchance.com
+    amelia.starr@davispolk.com                     Amelia Starr             davispolk.com
+    carlos.lobo@arnoldporter.com                   Carlos Lobo              arnoldporter.com
+    jacob.saracino@arnoldporter.com                Jacob Saracino           arnoldporter.com
+    kristen.acosta@arnoldporter.com                Kristen Acosta           arnoldporter.com
+    dschaefer@cov.com                              David Schaefer           cov.com
+    kcahoy@cov.com                                 Kathryn Cahoy            cov.com

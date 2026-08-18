@@ -1,0 +1,79 @@
+{
+  "_readme": [
+    "Copy this file to backend/sources.json to add or override public sources.",
+    "It is loaded on top of the built-in registry: an entry whose 'name' matches",
+    "a built-in one replaces it, so this is also how you correct or disable a",
+    "built-in source without editing Python.",
+    "",
+    "Only add directories you have checked yourself. The crawler obeys robots.txt",
+    "and will skip anything that disallows it - it does not bypass robots, rate",
+    "limits, CAPTCHAs or bot protection, and adding a source here does not change",
+    "that. Check the site's robots.txt and terms before adding it.",
+    "",
+    "Template placeholders: {base} {query} {city} {state} {page}",
+    "A placeholder in the query string is URL-encoded; one in the path is",
+    "slugified ('Law Firms' -> 'law-firms')."
+  ],
+
+  "sources": [
+    {
+      "name": "Example City Bar Association",
+      "base_url": "https://bar.example.org",
+      "source_type": "ASSOCIATION_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": ["legal"],
+      "regions": ["US"],
+      "supports_search": true,
+      "supports_pagination": true,
+      "supports_location": true,
+      "search_url_template": "{base}/member-directory?search={query}&city={city}",
+      "category_url_template": "{base}/member-directory",
+      "priority": 75,
+      "enabled": true,
+      "notes": "Public member directory. Verified crawlable on 2026-08-14."
+    },
+    {
+      "name": "Example Trade Directory",
+      "base_url": "https://directory.example.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [],
+      "regions": [],
+      "supports_pagination": true,
+      "category_url_template": "{base}/companies/{query}",
+      "priority": 55,
+      "notes": "Generalist: an empty 'categories' means it is offered for any industry, and an empty 'regions' means any country."
+    },
+    {
+      "name": "Chambers Associate",
+      "base_url": "https://www.chambers-associate.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": ["legal"],
+      "regions": ["US"],
+      "supports_pagination": true,
+      "category_url_template": "{base}/law-firms",
+      "priority": 85,
+      "enabled": true,
+      "notes": "Overriding a built-in entry: same name, new settings."
+    }
+  ],
+
+  "_fields": {
+    "name": "Unique, human-readable. Matching an existing name replaces that source.",
+    "base_url": "Scheme + host, no trailing slash.",
+    "source_type": "BUSINESS_DIRECTORY | PROFESSIONAL_DIRECTORY | INDUSTRY_DIRECTORY | ASSOCIATION_DIRECTORY | CHAMBER_OF_COMMERCE | GOVERNMENT_REGISTRY | CATEGORY_PAGE | LOCATION_PAGE",
+    "scraper_type": "directory (many businesses per page) | listing (one per page) | generic (unknown shape)",
+    "categories": "Industries covered. Empty = generalist, offered for every query. A non-empty list that misses the query's industry excludes the source entirely.",
+    "regions": "ISO country codes. Empty = worldwide. A non-empty list that misses the query's country excludes the source entirely.",
+    "supports_search": "True when search_url_template can aim the source at a query.",
+    "supports_pagination": "False stops the scraper looking for page 2.",
+    "supports_location": "True when the source understands a city/state parameter.",
+    "search_url_template": "Entry URL for a query. Highest-value field: without it the source is only crawled from its category or home page.",
+    "category_url_template": "Entry URL for browsing without a query.",
+    "access_mode": "http (default) | browser | unavailable. 'unavailable' excludes the source and records why.",
+    "priority": "0-100 base ranking weight before industry/region/capability adjustments.",
+    "enabled": "False keeps the entry documented but never scans it.",
+    "notes": "Shown in the UI when a source is skipped. Say why, and when you last verified it."
+  }
+}
