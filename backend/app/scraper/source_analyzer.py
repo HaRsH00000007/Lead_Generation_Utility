@@ -59,7 +59,7 @@ INDUSTRY_MAP = {
     "legal": ("lawyer", "lawyers", "attorney", "attorneys", "law", "legal",
               "solicitor", "solicitors", "barrister", "counsel", "litigation",
               "paralegal", "advocate", "immigration law", "law firm",
-              "bar association"),
+              "bar association", "lpo", "legal process outsourcing"),
     "healthcare": ("doctor", "doctors", "physician", "physicians", "dentist",
                    "dental", "clinic", "medical", "healthcare", "health care",
                    "hospital", "chiropractor", "therapist", "therapy",
@@ -70,7 +70,7 @@ INDUSTRY_MAP = {
                     "apartment", "rental", "landlord", "estate agent"),
     "accounting": ("accountant", "accountants", "accounting", "cpa",
                    "bookkeeping", "bookkeeper", "tax", "auditor", "audit",
-                   "payroll"),
+                   "payroll", "outsourced accounting", "cpa firm", "bookkeeping firm"),
     "construction": ("contractor", "contractors", "construction", "builder",
                      "builders", "roofing", "roofer", "plumber", "plumbing",
                      "hvac", "electrician", "electrical", "remodeling",
@@ -104,7 +104,9 @@ INDUSTRY_MAP = {
     "fitness": ("gym", "fitness", "personal trainer", "yoga", "pilates",
                 "crossfit", "wellness"),
     "recruitment": ("recruitment", "recruiting", "staffing", "headhunter",
-                    "talent", "hr services", "employment agency"),
+                    "talent", "hr services", "employment agency", "rpo",
+                    "recruitment process outsourcing", "bpo", "talent acquisition",
+                    "executive search"),
 }
 
 US_STATES = {

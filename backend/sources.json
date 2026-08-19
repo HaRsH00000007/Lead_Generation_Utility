@@ -1,0 +1,64 @@
+{
+  "sources": [
+    {
+      "name": "Clutch - Recruiting",
+      "base_url": "https://clutch.co",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": ["recruitment"],
+      "regions": ["US", "GB", "CA", "AU", "IN"],
+      "supports_pagination": true,
+      "supports_location": true,
+      "category_url_template": "{base}/hr/recruiting",
+      "access_mode": "browser",
+      "priority": 95,
+      "enabled": true,
+      "notes": "Browser-rendered recruitment and RPO directory."
+    },
+    {
+      "name": "Clutch - Staffing",
+      "base_url": "https://clutch.co",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": ["recruitment"],
+      "regions": ["US", "GB", "CA", "AU", "IN"],
+      "supports_pagination": true,
+      "supports_location": true,
+      "category_url_template": "{base}/hr/staffing",
+      "access_mode": "browser",
+      "priority": 90,
+      "enabled": true,
+      "notes": "Browser-rendered staffing agency directory."
+    },
+    {
+      "name": "Clutch - Accounting",
+      "base_url": "https://clutch.co",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": ["accounting"],
+      "regions": ["US", "GB", "CA", "AU", "IN"],
+      "supports_pagination": true,
+      "supports_location": true,
+      "category_url_template": "{base}/accounting",
+      "access_mode": "browser",
+      "priority": 90,
+      "enabled": true,
+      "notes": "Browser-rendered accounting directory."
+    },
+    {
+      "name": "CPA Directory",
+      "base_url": "https://www.cpadirectory.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": ["accounting"],
+      "regions": ["US"],
+      "supports_search": true,
+      "supports_pagination": true,
+      "supports_location": true,
+      "category_url_template": "{base}/cpa-firms",
+      "priority": 80,
+      "enabled": true,
+      "notes": "Public CPA and accounting firm directory."
+    }
+  ]
+}

@@ -761,3 +761,29 @@ class TestDiscoveryEngine:
         assert plan.sources == []
         assert plan.notes
         assert "sources.json" in plan.notes[0]
+
+
+class TestRpoAndAccountingDiscovery:
+    def test_parse_rpo_query(self):
+        intent = parse_query("RPO companies in New York City")
+        assert intent.industry == "recruitment"
+        assert intent.business_type == "rpo companies"
+        assert intent.city == "new york city"
+
+    def test_parse_outsourced_accounting_query(self):
+        intent = parse_query("Outsourced accounting firms in Chicago")
+        assert intent.industry == "accounting"
+        assert intent.city == "chicago"
+
+    def test_select_sources_for_rpo(self):
+        intent = parse_query("RPO companies in New York City")
+        sources = select_sources(intent)
+        names = [s.name for s in sources]
+        assert any(n in names for n in ("American Staffing Association", "NPAWorldwide Recruitment Network", "Clutch - Staffing"))
+
+    def test_select_sources_for_accounting(self):
+        intent = parse_query("Outsourced accounting firms in Chicago")
+        sources = select_sources(intent)
+        names = [s.name for s in sources]
+        assert any(n in names for n in ("CPA Directory", "Accounting Today Top Firms", "Clutch - Accounting"))
+
