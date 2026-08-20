@@ -37,7 +37,7 @@ from ..scraper.links import build_candidates, is_company_candidate
 from ..scraper.parser import parse
 from ..scraper.source_analyzer import classify_source
 from ..scraper.validators import UrlValidationError, validate_url
-from ..services import export_service, job_service, lead_service
+from ..services import export_service, job_service, lead_service, master_export_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/leadgen", tags=["leadgen"])
@@ -462,5 +462,73 @@ def export_leads(request: ExportRequest, session: Session = Depends(get_session)
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Lead-Count": str(len(leads)),
             "Access-Control-Expose-Headers": "Content-Disposition, X-Lead-Count",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# persisted CSV exports
+# ---------------------------------------------------------------------------
+
+@router.post("/jobs/{job_id}/export-file")
+def write_run_csv(job_id: str, session: Session = Depends(get_session)) -> dict:
+    """Write this run's leads to a named CSV on disk and merge into the master.
+
+    Persisting rather than streaming means the file survives the run: RPO can
+    be processed over several sessions and every one adds to the same master
+    dataset instead of producing a throwaway download.
+    """
+    job = _job_or_404(session, job_id)
+    run = master_export_service.export_run(session, job)
+    master = master_export_service.merge_into_master(session, job)
+    return {
+        "run": {"filename": run.filename, "rows": run.rows, "path": str(run.path)},
+        "master": {
+            "filename": master.filename, "rows": master.rows,
+            "added": master.added, "skipped": master.skipped, "path": str(master.path),
+        },
+    }
+
+
+@router.get("/jobs/{job_id}/download")
+def download_run_csv(job_id: str, session: Session = Depends(get_session)) -> Response:
+    """Download this run's leads as a named CSV."""
+    job = _job_or_404(session, job_id)
+    result = master_export_service.export_run(session, job)
+    return Response(
+        content=result.path.read_bytes(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{result.filename}"',
+            "X-Lead-Count": str(result.rows),
+            "Access-Control-Expose-Headers": "Content-Disposition, X-Lead-Count",
+        },
+    )
+
+
+@router.get("/master")
+def get_master_stats() -> dict:
+    """Size and identity of the accumulated master lead file."""
+    return master_export_service.master_stats()
+
+
+@router.post("/master/rebuild")
+def rebuild_master(session: Session = Depends(get_session)) -> dict:
+    """Reconcile every stored lead into the master CSV."""
+    result = master_export_service.merge_into_master(session, None)
+    return {"filename": result.filename, "rows": result.rows,
+            "added": result.added, "skipped": result.skipped, "path": str(result.path)}
+
+
+@router.get("/master/download")
+def download_master() -> Response:
+    """Download the accumulated master CSV."""
+    content, filename = master_export_service.master_csv_bytes()
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )

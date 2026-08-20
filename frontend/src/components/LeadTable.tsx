@@ -10,6 +10,9 @@ interface Props {
   onSelectedChange: (next: Set<number>) => void
   onOpenLead: (lead: Lead) => void
   onExport: (format: 'csv' | 'xlsx' | 'json', selectedOnly: boolean) => void
+  onDownloadRun: () => void
+  onDownloadMaster: () => void
+  masterRows: number | null
   offset: number
   limit: number
   onOffsetChange: (next: number) => void
@@ -77,6 +80,14 @@ export function LeadTable(props: Props) {
         <span className="panel-title">Leads</span>
         <span className="cell-muted">{total.toLocaleString()} total</span>
         <div className="topbar-spacer" />
+        <button className="btn btn-primary btn-sm" onClick={props.onDownloadRun} disabled={total === 0}
+          title="Save this run's leads as a named CSV and add them to the master file">
+          ⭳ Download CSV
+        </button>
+        <button className="btn btn-sm" onClick={props.onDownloadMaster}
+          title="Every unique lead accumulated across all runs">
+          Master CSV{props.masterRows != null ? ` (${props.masterRows.toLocaleString()})` : ''}
+        </button>
         <button className="btn btn-sm" onClick={() => props.onExport('csv', false)} disabled={total === 0}>
           Export All (CSV)
         </button>

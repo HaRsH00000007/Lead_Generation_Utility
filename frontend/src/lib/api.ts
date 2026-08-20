@@ -104,6 +104,41 @@ export const api = {
     return request<LeadPage>(`/jobs/${jobId}/leads?${params.toString()}`)
   },
 
+  /** Downloads a file from an endpoint that sets Content-Disposition. */
+  async downloadFile(path: string, fallbackName: string): Promise<{ filename: string; count: number }> {
+    const response = await fetch(`${BASE}${path}`)
+    if (!response.ok) throw new ApiError('Download failed.', response.status)
+    const disposition = response.headers.get('content-disposition') ?? ''
+    const filename = /filename="?([^"]+)"?/.exec(disposition)?.[1] ?? fallbackName
+    const count = Number(response.headers.get('x-lead-count') ?? '0')
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    URL.revokeObjectURL(url)
+    return { filename, count }
+  },
+
+  /** This run's leads, saved server-side under a descriptive name. */
+  downloadRunCsv: (jobId: string) =>
+    api.downloadFile(`/jobs/${jobId}/download`, 'leads.csv'),
+
+  /** Every unique lead accumulated across all runs. */
+  downloadMasterCsv: () =>
+    api.downloadFile('/master/download', 'master_leads.csv'),
+
+  getMasterStats: () =>
+    request<{ exists: boolean; filename: string; rows: number; unique_emails: number; companies: number; path: string }>('/master'),
+
+  saveRunCsv: (jobId: string) =>
+    request<{ run: { filename: string; rows: number }; master: { filename: string; rows: number; added: number } }>(
+      `/jobs/${jobId}/export-file`, { method: 'POST' },
+    ),
+
   /** Triggers a browser download of the export file. */
   async exportLeads(
     jobId: string,

@@ -56,7 +56,7 @@ def init_db() -> None:
     fails. Real deployments would use Alembic; this keeps a local SQLite file
     usable across upgrades without asking anyone to delete their leads.
     """
-    from ..models import job, lead  # noqa: F401  (register mappers)
+    from ..models import job, lead, profile_cache  # noqa: F401  (register mappers)
 
     Base.metadata.create_all(bind=engine)
     added = _add_missing_columns()

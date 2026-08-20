@@ -44,9 +44,10 @@ from ..discovery.models import BusinessCandidate, SourceType, StructuredIntent
 from ..discovery.url_classifier import UrlKind, classify_url
 from ..scraper.extractor import PHONE_RE, PageExtraction, extract_page, normalize_phone
 from ..scraper.fetcher import Fetcher
-from ..scraper.links import domain_of, normalize_url
+from ..scraper.links import domain_of, normalize_url, unwrap_redirect
 from ..scraper.parser import ParsedPage, collapse_whitespace, node_text, parse
 from ..scraper.validators import registrable_domain
+from ..services import profile_cache_service as profile_cache
 from .directory import _business_entities, _first_url
 
 logger = logging.getLogger(__name__)
@@ -166,10 +167,17 @@ class ProfileResolver:
         *,
         config: Settings | None = None,
         intent: StructuredIntent | None = None,
+        use_cache: bool | None = None,
     ):
         self.fetcher = fetcher
         self.config = config or default_settings
         self.intent = intent or StructuredIntent()
+        # Cache lookups are skipped in tests and for one-off resolutions.
+        self.use_cache = (
+            self.config.profile_cache_enabled if use_cache is None else use_cache
+        )
+        #: Profiles answered from a previous run rather than re-fetched.
+        self.cache_hits = 0
 
     # -- one profile -------------------------------------------------------
     async def resolve_profile(
@@ -306,14 +314,53 @@ class ProfileResolver:
             return []
 
         pending.sort(key=lambda c: -c.relevance)
+
+        # Resumability: a profile answered on an earlier run is applied from
+        # the cache instead of being fetched again. Directories cap how much
+        # one session may read, so spending that budget on work already done
+        # is the difference between reaching the tail of a directory and
+        # looping over its first pages forever.
+        results: list[ResolvedProfile] = []
+        self.cache_hits = 0
+        if self.use_cache:
+            try:
+                settled, fresh_urls = await asyncio.to_thread(
+                    profile_cache.partition, [c.profile_url for c in pending]
+                )
+            except Exception as exc:  # never let cache trouble stop a run
+                logger.warning("profile cache unavailable: %s", exc)
+                settled, fresh_urls = {}, [c.profile_url for c in pending]
+
+            if settled:
+                fresh_set = set(fresh_urls)
+                still: list[BusinessCandidate] = []
+                for candidate in pending:
+                    row = settled.get(candidate.profile_url)
+                    if row is None or candidate.profile_url in fresh_set:
+                        still.append(candidate)
+                        continue
+                    cached = ResolvedProfile(
+                        profile_url=row.profile_url,
+                        company_name=row.company_name or candidate.company_name,
+                        website_url=row.website_url,
+                        domain=row.company_domain,
+                        phone=row.phone,
+                        city=row.city,
+                        country=row.country,
+                    )
+                    apply_to_candidate(candidate, cached)
+                    results.append(cached)
+                    self.cache_hits += 1
+                pending = still
+
         budget = limit if limit is not None else self.config.discovery_max_profile_fetches
         pending = pending[: max(0, budget)]
         if not pending:
-            return []
+            return results
 
         slots = asyncio.Semaphore(max(1, min(self.config.crawl_concurrency, 6)))
-        results: list[ResolvedProfile] = []
         lock = asyncio.Lock()
+        to_cache: list[dict] = []
 
         async def run(candidate: BusinessCandidate) -> None:
             async with slots:
@@ -328,13 +375,55 @@ class ProfileResolver:
                 apply_to_candidate(candidate, resolved)
                 async with lock:
                     results.append(resolved)
+                    if self.use_cache:
+                        to_cache.append(_cache_entry(candidate, resolved))
                 if on_resolved is not None:
                     outcome = on_resolved(candidate, resolved)
                     if asyncio.iscoroutine(outcome):
                         await outcome
 
         await asyncio.gather(*(run(c) for c in pending), return_exceptions=True)
+
+        if self.use_cache and to_cache:
+            try:
+                await asyncio.to_thread(profile_cache.record_many, to_cache)
+            except Exception as exc:  # pragma: no cover
+                logger.warning("profile cache write failed: %s", exc)
         return results
+
+
+
+def _cache_entry(candidate: BusinessCandidate, resolved: ResolvedProfile) -> dict:
+    """Map one resolution outcome onto a profile-cache row.
+
+    The status decides whether a later run retries this profile: a resolved or
+    website-less profile is settled, a blocked or failed one is not.
+    """
+    from ..models.profile_cache import ProfileCacheStatus
+
+    error = (getattr(resolved, "error", "") or "")
+    if resolved.domain:
+        status = ProfileCacheStatus.RESOLVED
+    elif getattr(resolved, "blocked", False) or "403" in error or "BLOCKED" in error.upper():
+        status = ProfileCacheStatus.BLOCKED
+    elif getattr(resolved, "fetched", True) and not error:
+        # The page was read and simply did not publish a website.
+        status = ProfileCacheStatus.NO_WEBSITE
+    else:
+        status = ProfileCacheStatus.FAILED
+
+    return {
+        "profile_url": resolved.profile_url or candidate.profile_url,
+        "status": status,
+        "company_name": resolved.company_name or candidate.company_name,
+        "company_domain": resolved.domain,
+        "website_url": resolved.website_url,
+        "phone": resolved.phone,
+        "city": resolved.city,
+        "country": resolved.country,
+        "source_name": candidate.source_name,
+        "error": error,
+    }
 
 
 def apply_to_candidate(candidate: BusinessCandidate, resolved: ResolvedProfile) -> None:
@@ -384,6 +473,20 @@ def select_company_website(
     best_url: dict[str, str] = {}
 
     def add(url: str, points: int, reason: str) -> None:
+        # Directories routinely wrap the company's own URL in a tracking
+        # redirect on their own domain:
+        #     r.themanifest.com/redirect?...&u=https%3A%2F%2Fonhires.com
+        # Unwrapping has to happen before any domain test, otherwise the
+        # wrapper's domain reads as the directory's own and the real company
+        # site is discarded here. Generic on purpose - unwrap_redirect knows
+        # the common destination parameters, so any source using this pattern
+        # is handled without a source-specific branch.
+        unwrapped = unwrap_redirect(url)
+        if unwrapped != url:
+            normalized = normalize_url(unwrapped, url)
+            if normalized:
+                url = normalized
+
         domain = registrable_domain(url)
         if not domain or domain == directory_domain:
             return

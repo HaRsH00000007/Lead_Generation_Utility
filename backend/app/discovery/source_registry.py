@@ -306,6 +306,123 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         notes="HR and recruiting agency listings.",
     ),
 
+    # --- The Manifest -----------------------------------------------------
+    # Verified end to end: static listing -> profile -> tracking redirect whose
+    # ``u=`` parameter carries the firm's own URL -> company website. Profiles
+    # answer plain HTTP with no interstitial, and ?page=N stays distinct past
+    # page 120 (~30 new firms per page beyond a repeating sponsored block).
+    # This is the structural equivalent of Chambers Associate for legal, which
+    # is why it works where Clutch does not.
+    SourceDefinition(
+        name="The Manifest - Recruiting",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("recruitment",),
+        regions=("US", "GB", "CA", "AU", "IN", "DE", "PL"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/hr/recruiting/agencies",
+        priority=88,
+        notes="Profiles resolve to real company domains via the u= redirect.",
+    ),
+    SourceDefinition(
+        name="The Manifest - Accounting",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("accounting", "finance"),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/accounting/firms",
+        priority=88,
+        notes="Same verified listing -> profile -> redirect -> company chain.",
+    ),
+
+    # --- The Manifest, additional verified categories --------------------
+    # Each path below was checked individually and returns 30+ company
+    # profiles with working ?page=N pagination. Sibling paths that turned
+    # out to be landing or blog pages were left out rather than guessed at.
+    SourceDefinition(
+        name="The Manifest - HR Outsourcing",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("recruitment",),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/hr/outsourcing/services",
+        priority=84,
+        notes="41 profiles page 1; RPO-adjacent outsourcing providers.",
+    ),
+    SourceDefinition(
+        name="The Manifest - HR Consulting",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("recruitment", "consulting",),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/hr/consulting/services",
+        priority=80,
+        notes="40 profiles page 1.",
+    ),
+    SourceDefinition(
+        name="The Manifest - Benefits Consulting",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("recruitment",),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/hr/benefits-consulting/services",
+        priority=74,
+        notes="40 profiles page 1.",
+    ),
+    SourceDefinition(
+        name="The Manifest - Bookkeeping",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("accounting",),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/accounting/bookkeeping/firms",
+        priority=84,
+        notes="40 profiles page 1.",
+    ),
+    SourceDefinition(
+        name="The Manifest - Tax Preparation",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("accounting",),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/accounting/tax-preparation/firms",
+        priority=82,
+        notes="42 profiles page 1.",
+    ),
+    SourceDefinition(
+        name="The Manifest - Forensic Accounting",
+        base_url="https://themanifest.com",
+        source_type=SourceType.INDUSTRY_DIRECTORY,
+        scraper_type=ScraperType.DIRECTORY,
+        categories=("accounting",),
+        regions=("US", "GB", "CA", "AU", "IN"),
+        supports_pagination=True,
+        supports_location=True,
+        category_url_template="{base}/accounting/forensic/firms",
+        priority=72,
+        notes="31 profiles page 1.",
+    ),
+
     # --- known-hostile aggregators, disabled on purpose -------------------
     SourceDefinition(
         name="Yelp",

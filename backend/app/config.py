@@ -67,12 +67,20 @@ class Settings(BaseSettings):
     discovery_max_entry_urls: int = 4        # entry pages opened per source
     discovery_max_pages_per_source: int = 10  # incl. pagination
     discovery_target_businesses: int = 400   # stop discovering past this many
-    discovery_max_profile_fetches: int = 120  # directory profile pages opened
+    #: Directory profile pages opened per run. This is the ceiling on how
+    #: many company domains a run can resolve, so it is the main volume
+    #: lever - but it stays a bounded, configurable number rather than an
+    #: unlimited crawl. Override with DISCOVERY_MAX_PROFILE_FETCHES.
+    discovery_max_profile_fetches: int = 600
     discovery_min_source_score: int = 25     # below this a source is not scanned
     #: Open a directory's internal profile pages to find the company's own
     #: website. This is where most crawlable domains come from on directories
     #: that link listings internally; turn it off to restore link-only discovery.
     resolve_directory_profiles: bool = True
+    #: Remember every directory profile already opened, so repeat runs skip
+    #: them. Directories cap requests per session, so not re-fetching what we
+    #: already answered is what lets successive runs reach deeper pages.
+    profile_cache_enabled: bool = True
     #: Optional JSON file of extra/override sources. Blank = backend/sources.json.
     sources_file: str = ""
 

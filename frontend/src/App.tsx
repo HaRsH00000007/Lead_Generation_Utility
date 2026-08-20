@@ -28,6 +28,7 @@ export default function App() {
   const [error, setError] = useState('')
   const [toast, setToast] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [masterRows, setMasterRows] = useState<number | null>(null)
 
   const pollRef = useRef<number | null>(null)
 
@@ -41,6 +42,7 @@ export default function App() {
 
   useEffect(() => {
     api.getConfig().then((c) => setLimits(c.limits)).catch(() => undefined)
+    api.getMasterStats().then((m) => setMasterRows(m.rows)).catch(() => undefined)
     refreshHistory()
   }, [])
 
@@ -152,6 +154,27 @@ export default function App() {
     }
   }
 
+  async function downloadRunCsv() {
+    if (!job) return
+    try {
+      const { filename } = await api.downloadRunCsv(job.job_id)
+      const saved = await api.saveRunCsv(job.job_id)
+      setMasterRows(saved.master.rows)
+      showToast(`Saved ${filename} · master now ${saved.master.rows} leads (+${saved.master.added})`)
+    } catch {
+      showToast('Could not download the CSV.')
+    }
+  }
+
+  async function downloadMasterCsv() {
+    try {
+      const { filename } = await api.downloadMasterCsv()
+      showToast(`Downloaded ${filename}.`)
+    } catch {
+      showToast('Could not download the master CSV.')
+    }
+  }
+
   async function exportLeads(format: 'csv' | 'xlsx' | 'json', selectedOnly: boolean) {
     if (!job) return
     try {
@@ -222,6 +245,9 @@ export default function App() {
             onSelectedChange={setSelected}
             onOpenLead={setOpenLead}
             onExport={exportLeads}
+            onDownloadRun={downloadRunCsv}
+            onDownloadMaster={downloadMasterCsv}
+            masterRows={masterRows}
             offset={offset}
             limit={PAGE_SIZE}
             onOffsetChange={setOffset}
