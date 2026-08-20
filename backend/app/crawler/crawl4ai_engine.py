@@ -120,6 +120,7 @@ class Crawl4AIWebCrawler(BaseWebCrawler):
             java_script_enabled=self.config.javascript_enabled,
             text_mode=self.config.text_mode,
             light_mode=self.config.light_mode,
+            enable_stealth=self.config.enable_stealth,
             verbose=False,
         )
         if self.config.user_agent:

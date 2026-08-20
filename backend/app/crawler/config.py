@@ -87,6 +87,7 @@ class CrawlConfig(BaseSettings):
     #: Skip images/fonts/styling. Much faster, and we only ever read text.
     text_mode: bool = True
     light_mode: bool = True
+    enable_stealth: bool = True
     viewport_width: int = 1280
     viewport_height: int = 800
     #: Blank keeps Crawl4AI's own UA. Set to our identifying UA to be honest
