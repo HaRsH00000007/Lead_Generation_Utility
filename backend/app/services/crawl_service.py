@@ -71,6 +71,12 @@ class DomainTarget:
     source_names: list[str] = field(default_factory=list)
     discovered_at: str = ""
     profile_url: str = ""
+    #: Geographic assessment made from the listing/profile, before any crawl.
+    geo_tier: str = "UNKNOWN"
+    geo_confidence: str = "unknown"
+    geo_matched_on: str = ""
+    #: The page the address was actually read from.
+    geo_source_url: str = ""
 
     @property
     def best_url(self) -> str:

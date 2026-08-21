@@ -62,8 +62,9 @@ class ListingScraper(BaseScraper):
             domain=website_domain,
             phone=structured.get("phone") or phone,
             address=structured.get("address") or address,
-            city=structured.get("city") or (self.intent.city.title() if self.intent.city else ""),
-            state=structured.get("state") or self.intent.state,
+            # Only what the profile page itself published - never the query.
+            city=structured.get("city", ""),
+            state=structured.get("state", ""),
             country=structured.get("country", ""),
             postal_code=structured.get("postal") or postal,
             description=(structured.get("description") or page.meta.description or text[:300])[:500],

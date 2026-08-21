@@ -52,7 +52,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         regions=("US",),
         supports_search=False,
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/law-firms",
         priority=80,
         notes="Ranking and profile pages for US law firms.",
@@ -122,8 +125,12 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         scraper_type=ScraperType.DIRECTORY,
         categories=("healthcare",),
         regions=("US",),
-        supports_search=True,
-        supports_location=True,
+        # No public search URL we can build; the claim was unusable.
+        supports_search=False,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         priority=55,
     ),
     SourceDefinition(
@@ -133,8 +140,12 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         scraper_type=ScraperType.DIRECTORY,
         categories=("healthcare",),
         regions=("GB",),
-        supports_search=True,
-        supports_location=True,
+        # No public search URL we can build; the claim was unusable.
+        supports_search=False,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         priority=60,
     ),
 
@@ -181,7 +192,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         scraper_type=ScraperType.DIRECTORY,
         categories=("marketing", "technology", "consulting"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         enabled=False,
         access_mode=AccessMode.UNAVAILABLE,
         notes="Serves an anti-bot interstitial to non-browser clients. Disabled "
@@ -207,7 +221,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("accounting", "finance"),
         regions=("US",),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/cpa-firms",
         priority=75,
         notes="Public CPA firm listings.",
@@ -232,7 +249,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("accounting", "finance"),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/accounting",
         access_mode=AccessMode.BROWSER,
         priority=85,
@@ -260,7 +280,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("recruitment",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/hr/staffing",
         access_mode=AccessMode.BROWSER,
         priority=90,
@@ -274,7 +297,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("recruitment",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/hr/recruiting",
         access_mode=AccessMode.BROWSER,
         priority=90,
@@ -321,7 +347,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("recruitment",),
         regions=("US", "GB", "CA", "AU", "IN", "DE", "PL"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/hr/recruiting/agencies",
         priority=88,
         notes="Profiles resolve to real company domains via the u= redirect.",
@@ -334,7 +363,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("accounting", "finance"),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/accounting/firms",
         priority=88,
         notes="Same verified listing -> profile -> redirect -> company chain.",
@@ -352,7 +384,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("recruitment",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/hr/outsourcing/services",
         priority=84,
         notes="41 profiles page 1; RPO-adjacent outsourcing providers.",
@@ -365,7 +400,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("recruitment", "consulting",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/hr/consulting/services",
         priority=80,
         notes="40 profiles page 1.",
@@ -378,7 +416,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("recruitment",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/hr/benefits-consulting/services",
         priority=74,
         notes="40 profiles page 1.",
@@ -391,7 +432,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("accounting",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/accounting/bookkeeping/firms",
         priority=84,
         notes="40 profiles page 1.",
@@ -404,7 +448,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("accounting",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/accounting/tax-preparation/firms",
         priority=82,
         notes="42 profiles page 1.",
@@ -417,7 +464,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         categories=("accounting",),
         regions=("US", "GB", "CA", "AU", "IN"),
         supports_pagination=True,
-        supports_location=True,
+        # Verified 2026-08-21: no location-scoped URL exists for this entry
+        # point, so the source cannot be aimed at a city. Geographic
+        # relevance is handled downstream by candidate ranking instead.
+        supports_location=False,
         category_url_template="{base}/accounting/forensic/firms",
         priority=72,
         notes="31 profiles page 1.",
@@ -585,6 +635,46 @@ def _enum(enum_cls, value, default):
     return default
 
 
+#: Placeholders that make a template genuinely location-aware.
+_LOCATION_PLACEHOLDERS = ("{city}", "{state}")
+
+
+def validate_source(source: SourceDefinition) -> list[str]:
+    """Problems with one source definition. Empty list means it is coherent.
+
+    The check that matters: a source may not *claim* geographic support without
+    a template that can actually carry a location. That contradiction is how a
+    New York accounting search silently opened a global listing and crawled the
+    world - measured at 8 in-area against 184 out-of-area before this existed.
+    """
+    problems: list[str] = []
+    templates = f"{source.search_url_template} {source.category_url_template}"
+    has_location = any(token in templates for token in _LOCATION_PLACEHOLDERS)
+
+    if source.supports_location and not has_location:
+        problems.append(
+            "supports_location=True but no {city}/{state} placeholder in any template, "
+            "so the location is silently dropped and the source returns global results"
+        )
+    if has_location and not source.supports_location:
+        problems.append("template carries a location placeholder but supports_location=False")
+    if source.supports_search and not source.search_url_template:
+        problems.append("supports_search=True but search_url_template is empty")
+    if "{query}" in source.search_url_template and not source.supports_search:
+        problems.append("search_url_template uses {query} but supports_search=False")
+    return problems
+
+
+def audit_registry(registry: "SourceRegistry") -> dict[str, list[str]]:
+    """Every enabled source's problems, keyed by name. Empty dict means clean."""
+    found: dict[str, list[str]] = {}
+    for source in registry.enabled():
+        problems = validate_source(source)
+        if problems:
+            found[source.name] = problems
+    return found
+
+
 def load_registry(path: Path | str | None = None, *, include_builtin: bool = True) -> SourceRegistry:
     """Build the registry: built-ins first, then JSON overrides on top.
 
@@ -619,7 +709,26 @@ def load_registry(path: Path | str | None = None, *, include_builtin: bool = Tru
             logger.warning("Skipping invalid source entry %r: %s", entry, exc)
 
     logger.info("Loaded %d source override(s) from %s", added, target)
+    _warn_about_incoherent_sources(registry)
     return registry
+
+
+def _warn_about_incoherent_sources(registry: "SourceRegistry") -> None:
+    """Log every source whose capability flags contradict its templates.
+
+    Loud rather than fatal: a mis-declared source still works, it just does not
+    do what it says, and an operator needs to know which one to fix.
+    """
+    problems = audit_registry(registry)
+    if not problems:
+        return
+    logger.warning(
+        "%d enabled source(s) declare capabilities their templates cannot honour:",
+        len(problems),
+    )
+    for name, issues in sorted(problems.items()):
+        for issue in issues:
+            logger.warning("  %s: %s", name, issue)
 
 
 _default_registry: SourceRegistry | None = None
@@ -643,6 +752,8 @@ def reset_default_registry() -> None:
 
 __all__ = [
     "BUILTIN_SOURCES",
+    "audit_registry",
+    "validate_source",
     "SourceRegistry",
     "default_registry",
     "load_registry",

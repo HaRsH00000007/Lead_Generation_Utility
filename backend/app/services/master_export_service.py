@@ -61,7 +61,13 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     # The search side, kept beside the company's own location rather than
     # written over it, so a marketer can see when the two disagree.
     ("Searched City", "search_city"),
+    ("Searched State", "search_state"),
+    ("Searched Country", "search_country"),
     ("Area Match", "_area_match"),
+    ("Geo Tier", "_geo_tier"),
+    ("Geographic Confidence", "_geo_confidence"),
+    ("Geo Matched On", "geo_matched_on"),
+    ("Geo Source URL", "geo_source_url"),
     ("Industry", "industry"),
     ("Vertical", "_vertical"),
     ("Source", "_source"),
@@ -113,6 +119,20 @@ def _area_match(lead: Lead) -> str:
     return getattr(lead, "area_match", "") or "UNKNOWN"
 
 
+def _geo_tier(lead: Lead) -> str:
+    """EXACT_CITY / METRO_AREA / STATE / COUNTRY / UNKNOWN / OUT_OF_AREA."""
+    return getattr(lead, "geo_tier", "") or "UNKNOWN"
+
+
+def _geo_confidence(lead: Lead) -> str:
+    """Which public surface the location came from, not how sure we feel.
+
+    ``unknown`` means the company published no location we could read - it is
+    not a hedge about a location we did read.
+    """
+    return getattr(lead, "geo_confidence", "") or "unknown"
+
+
 def _email_status(lead: Lead) -> str:
     """How the address was obtained. Never a deliverability claim.
 
@@ -144,6 +164,8 @@ def _derive(lead: Lead, job: LeadJob | None) -> dict:
     values = {
         "_location": _location(lead),
         "_area_match": _area_match(lead),
+        "_geo_tier": _geo_tier(lead),
+        "_geo_confidence": _geo_confidence(lead),
         "_vertical": _vertical(lead, job),
         "_source": lead.source_domain or registrable_domain(lead.source_url or ""),
         "_contact_url": lead.profile_page_url or lead.contact_page_url or "",

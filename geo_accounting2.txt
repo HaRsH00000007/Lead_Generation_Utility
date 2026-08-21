@@ -1,0 +1,64 @@
+
+==============================================================================
+QUERY: Accounting firms in New York City
+job geo-243b2315 -> COMPLETED in 279s
+==============================================================================
+
+DISCOVERY
+  listings seen (source pages)............ 57
+  unique companies........................ 739
+  profiles discovered..................... 735
+  profiles resolved....................... 217
+
+CRAWLING
+  domains queued.......................... 120
+  domains crawled......................... 98
+  pages crawled........................... 486
+  domains failed.......................... 11
+  domains blocked......................... 8
+
+LEADS
+  emails found............................ 474
+  named contacts.......................... 171
+  role contacts........................... 237
+  duplicates removed...................... 269
+  final clean leads....................... 205
+
+GEOGRAPHY OF FINAL LEADS
+  exact_city.............................. 64
+  metro_area.............................. 0
+  state................................... 3
+  country................................. 0
+  unknown................................. 0
+  out_of_area............................. 138
+
+GEO CONFIDENCE OF FINAL LEADS
+  company_website......................... 143
+  company_profile......................... 62
+
+QUALITY
+  malformed emails........................ 0
+  duplicate emails........................ 0
+  inferred emails......................... 0
+
+THE RATIOS THAT MATTER
+  IN_AREA leads (city+metro+state)........ 67
+  IN_AREA / final leads................... 67/205 = 32.7%
+  IN_AREA / domains crawled............... 67/98 = 0.68
+
+  Sample in-area leads:
+    boss@kco.co.nz                             EXACT_CITY  -                              company_profile
+    chase@kco.co.nz                            EXACT_CITY  -                              company_profile
+    daniel@kco.co.nz                           EXACT_CITY  -                              company_profile
+    helen@kco.co.nz                            EXACT_CITY  -                              company_profile
+    julie@kco.co.nz                            EXACT_CITY  -                              company_profile
+    leontine@kco.co.nz                         EXACT_CITY  -                              company_profile
+    marco@kco.co.nz                            EXACT_CITY  -                              company_profile
+    peter@kco.co.nz                            EXACT_CITY  -                              company_profile
+
+  Notes:
+    - 675 directory profile(s) were left unopened by the 60-profile budget for this run.
+    - 2 source(s) disallowed automated access and were skipped. This tool does not bypass robots.txt or bot protection.
+    - 522 listing(s) published no company website, so they cannot be crawled for contacts.
+    - 97 further company domain(s) were discovered but exceeded the 120-domain budget for this run.
+    - Browser pages: company 59, directory 47, profile 60 (total 166).

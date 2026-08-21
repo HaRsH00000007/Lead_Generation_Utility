@@ -54,6 +54,15 @@ class NormalizedLead:
     search_city: str = ""
     search_state: str = ""
     search_country: str = ""
+    #: EXACT_CITY / METRO_AREA / STATE / COUNTRY / UNKNOWN / OUT_OF_AREA.
+    #: Finer-grained than area_match, and assigned before the crawl.
+    geo_tier: str = "UNKNOWN"
+    #: Where the location evidence came from: directory_listing, company_profile,
+    #: company_website, structured_data, unknown. Never a guess.
+    geo_confidence: str = "unknown"
+    #: The company's own location text the verdict rested on, and its page.
+    geo_matched_on: str = ""
+    geo_source_url: str = ""
     #: IN_AREA / OUT_OF_AREA / UNKNOWN - see ``classify_area``.
     area_match: str = "UNKNOWN"
     industry: str = ""

@@ -5,60 +5,89 @@
       "base_url": "https://clutch.co",
       "source_type": "INDUSTRY_DIRECTORY",
       "scraper_type": "directory",
-      "categories": ["recruitment"],
-      "regions": ["US", "GB", "CA", "AU", "IN"],
+      "categories": [
+        "recruitment"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
       "supports_pagination": true,
-      "supports_location": true,
+      "supports_location": false,
       "category_url_template": "{base}/hr/recruiting",
       "access_mode": "browser",
       "priority": 95,
-      "enabled": true,
-      "notes": "Browser-rendered recruitment and RPO directory."
+      "enabled": false,
+      "notes": "Measured 2026-08-21: HTTP 403 over plain HTTP and the browser render also failed. Contributed no pages while consuming browser budget. Re-enable only if you have a compliant access method."
     },
     {
       "name": "Clutch - Staffing",
       "base_url": "https://clutch.co",
       "source_type": "INDUSTRY_DIRECTORY",
       "scraper_type": "directory",
-      "categories": ["recruitment"],
-      "regions": ["US", "GB", "CA", "AU", "IN"],
+      "categories": [
+        "recruitment"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
       "supports_pagination": true,
-      "supports_location": true,
+      "supports_location": false,
       "category_url_template": "{base}/hr/staffing",
       "access_mode": "browser",
       "priority": 90,
-      "enabled": true,
-      "notes": "Browser-rendered staffing agency directory."
+      "enabled": false,
+      "notes": "Measured 2026-08-21: HTTP 403; browser render also failed. Disabled to stop it consuming browser budget for nothing."
     },
     {
       "name": "Clutch - Accounting",
       "base_url": "https://clutch.co",
       "source_type": "INDUSTRY_DIRECTORY",
       "scraper_type": "directory",
-      "categories": ["accounting"],
-      "regions": ["US", "GB", "CA", "AU", "IN"],
+      "categories": [
+        "accounting"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
       "supports_pagination": true,
-      "supports_location": true,
+      "supports_location": false,
       "category_url_template": "{base}/accounting",
       "access_mode": "browser",
       "priority": 90,
-      "enabled": true,
-      "notes": "Browser-rendered accounting directory."
+      "enabled": false,
+      "notes": "Measured 2026-08-21: HTTP 403; browser render also failed. Disabled to stop it consuming browser budget for nothing."
     },
     {
       "name": "CPA Directory",
       "base_url": "https://www.cpadirectory.com",
       "source_type": "INDUSTRY_DIRECTORY",
       "scraper_type": "directory",
-      "categories": ["accounting"],
-      "regions": ["US"],
+      "categories": [
+        "accounting"
+      ],
+      "regions": [
+        "US"
+      ],
       "supports_search": true,
       "supports_pagination": true,
-      "supports_location": true,
+      "supports_location": false,
       "category_url_template": "{base}/cpa-firms",
       "priority": 80,
-      "enabled": true,
-      "notes": "Public CPA and accounting firm directory."
+      "enabled": false,
+      "notes": "Measured 2026-08-21: {base}/cpa-firms returns HTTP 404 - the template is wrong and the source yields nothing. Disabled pending a verified listing URL."
     }
-  ]
+  ],
+  "_audit": "Verified 2026-08-21. supports_location is false on every entry here: none exposes a location-scoped listing URL we could build, so geographic relevance is handled by candidate ranking (discovery/geography.py), not by aiming the source at a city. Clutch and CPA Directory are disabled with measured reasons - see notes."
 }

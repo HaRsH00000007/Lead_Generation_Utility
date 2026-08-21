@@ -149,8 +149,12 @@ class DirectoryScraper(BaseScraper):
                 phone=phone,
                 address=address,
                 postal_code=postal,
-                city=self.intent.city.title() if self.intent.city else "",
-                state=self.intent.state,
+                # Location comes only from what this listing published. Using
+                # the searched city here stamped every candidate with "New York
+                # City", so a firm in Prince Frederick, MD classified as
+                # EXACT_CITY for a New York search.
+                city="",
+                state="",
                 description=text[:300],
                 source_url=url,
             )
@@ -199,8 +203,12 @@ class DirectoryScraper(BaseScraper):
                 profile_url=absolute,
                 description=collapse_whitespace(raw.context)[:300],
                 source_url=url,
-                city=self.intent.city.title() if self.intent.city else "",
-                state=self.intent.state,
+                # Location comes only from what this listing published. Using
+                # the searched city here stamped every candidate with "New York
+                # City", so a firm in Prince Frederick, MD classified as
+                # EXACT_CITY for a New York search.
+                city="",
+                state="",
             )
             self.score_candidate(candidate, f"{anchor} {raw.context}")
             candidate.relevance_reasons.append("profile_link")

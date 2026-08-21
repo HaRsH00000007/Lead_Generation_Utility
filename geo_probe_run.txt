@@ -1,0 +1,66 @@
+
+==============================================================================
+QUERY: Accounting firms in New York City
+job geo-d3715efa -> COMPLETED in 1268s
+==============================================================================
+
+DISCOVERY
+  listings seen (source pages)............ 57
+  unique companies........................ 739
+  profiles discovered..................... 735
+  profiles resolved....................... 339
+
+CRAWLING
+  domains queued.......................... 120
+  domains crawled......................... 75
+  pages crawled........................... 378
+  domains failed.......................... 30
+  domains blocked......................... 15
+
+LEADS
+  emails found............................ 257
+  named contacts.......................... 76
+  role contacts........................... 127
+  duplicates removed...................... 137
+  final clean leads....................... 120
+
+GEOGRAPHY OF FINAL LEADS
+  exact_city.............................. 4
+  metro_area.............................. 1
+  state................................... 5
+  country................................. 0
+  unknown................................. 105
+  out_of_area............................. 5
+
+GEO CONFIDENCE OF FINAL LEADS
+  unknown................................. 105
+  company_website......................... 15
+
+QUALITY
+  malformed emails........................ 0
+  duplicate emails........................ 0
+  inferred emails......................... 0
+
+THE RATIOS THAT MATTER
+  IN_AREA leads (city+metro+state)........ 10
+  IN_AREA / final leads................... 10/120 = 8.3%
+  IN_AREA / domains crawled............... 10/75 = 0.13
+  leads per deep-crawled domain........... 1.60
+
+  Sample in-area leads:
+    baggarwal@aggarwalcpa.com                  STATE       Jackson Heights, NY, United    company_website
+    connect@accountprism.com                   STATE       Mamaroneck, NY, US             company_website
+    you@company.com                            EXACT_CITY  -                              company_website
+    hello@vatalks.com                          EXACT_CITY  New York City, New York, US    company_website
+    support@booktechusa.com                    METRO_AREA  Brooklyn, NY, US               company_website
+    hello@accountaxpert.com                    EXACT_CITY  New York, NY, US               company_website
+    info@vservesolution.com                    EXACT_CITY  New York City, New York, USA   company_website
+    admin@gosucpa.com                          STATE       Amboy Road Staten Island, NY   company_website
+
+  Notes:
+    - 675 directory profile(s) were left unopened by the 60-profile budget for this run.
+    - 2 source(s) disallowed automated access and were skipped. This tool does not bypass robots.txt or bot protection.
+    - 400 listing(s) published no company website, so they cannot be crawled for contacts.
+    - Geo probe: 339 companies checked (163 over HTTP, 176 needed a browser); 197 eligible for the deep crawl, 140 skipped as out of area.
+    - 219 further company domain(s) were discovered but exceeded the 120-domain budget for this run.
+    - Browser pages: company 73, directory 47, geo 60, profile 60 (total 240).

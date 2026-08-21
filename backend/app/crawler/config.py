@@ -50,6 +50,10 @@ class BrowserLane(str, Enum):
     PROFILE = "profile"
     #: The company's own website.
     COMPANY = "company"
+    #: The cheap geo-discovery probe: one or two pages per company, read only
+    #: for an address. Kept in its own lane so a wide probe can never eat the
+    #: deep crawl's allowance.
+    GEO = "geo"
     #: Anything else.
     DEFAULT = "default"
 
@@ -101,6 +105,9 @@ class CrawlConfig(BaseSettings):
     directory_browser_pages: int = Field(120, ge=0)
     profile_browser_pages: int = Field(700, ge=0)
     company_browser_pages: int = Field(180, ge=0)
+    #: The geo probe is HTTP-first by design, so this is deliberately small -
+    #: it only covers companies whose site is genuinely JS-rendered.
+    geo_browser_pages: int = Field(60, ge=0)
     #: A page can return HTTP 200 and still be useless: client-rendered sites
     #: ship their content inside <script> and leave almost no visible text.
     #: Measured on quotes.toscrape.com/js: 74 characters over HTTP, 1,495 once
@@ -176,6 +183,23 @@ class CrawlConfig(BaseSettings):
     request_delay: float = Field(0.35, ge=0.0, le=60.0)
     max_pages_per_domain: int = Field(12, ge=1, le=200)
 
+    # --- geo discovery ----------------------------------------------------
+    #: Run the cheap geo probe before the deep crawl. Off restores the old
+    #: behaviour: crawl everything, ask where it is afterwards.
+    geo_probe_enabled: bool = True
+    #: Pages tried per company, in priority order, until an address is found.
+    geo_probe_max_pages: int = Field(3, ge=1, le=8)
+    #: Companies probed per run. The probe is cheap but not free.
+    geo_probe_max_companies: int = Field(400, ge=0)
+
+    # --- deep-crawl gating policy -----------------------------------------
+    #: Which geographic verdicts justify the expensive deep crawl. Proven
+    #: in-area tiers are always crawled; the ambiguous ones are a policy call,
+    #: so they are configurable rather than decided here.
+    geo_deep_crawl_country: bool = False
+    geo_deep_crawl_unknown: bool = True
+    geo_deep_crawl_out_of_area: bool = False
+
     # --- caching ----------------------------------------------------------
     cache_enabled: bool = False
 
@@ -211,6 +235,7 @@ class CrawlConfig(BaseSettings):
             BrowserLane.DIRECTORY.value: self.directory_browser_pages,
             BrowserLane.PROFILE.value: self.profile_browser_pages,
             BrowserLane.COMPANY.value: self.company_browser_pages,
+            BrowserLane.GEO.value: self.geo_browser_pages,
         }.get(value, self.max_browser_pages_per_run)
 
     def should_escalate(self, status: str) -> bool:
@@ -257,6 +282,7 @@ class CrawlConfig(BaseSettings):
             "directory_browser_pages": self.directory_browser_pages,
             "profile_browser_pages": self.profile_browser_pages,
             "company_browser_pages": self.company_browser_pages,
+            "geo_browser_pages": self.geo_browser_pages,
         }
 
 

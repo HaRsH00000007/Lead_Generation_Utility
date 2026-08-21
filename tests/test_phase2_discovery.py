@@ -779,7 +779,16 @@ class TestRpoAndAccountingDiscovery:
         intent = parse_query("RPO companies in New York City")
         sources = select_sources(intent)
         names = [s.name for s in sources]
-        assert any(n in names for n in ("American Staffing Association", "NPAWorldwide Recruitment Network", "Clutch - Staffing"))
+        # Clutch was measured returning HTTP 403 over HTTP *and* failing to
+        # render in the browser (2026-08-21), so its entries are disabled and no
+        # longer selectable. The assertion is unchanged in intent - an RPO query
+        # must still reach real staffing/recruiting directories - only the names
+        # are corrected to sources that exist and are enabled.
+        assert any(n in names for n in (
+            "The Manifest - Recruiting",
+            "The Manifest - HR Outsourcing",
+            "GoodFirms - HR & Staffing",
+        )), f"no staffing/recruiting source selected for an RPO query: {names}"
 
     def test_select_sources_for_accounting(self):
         intent = parse_query("Outsourced accounting firms in Chicago")

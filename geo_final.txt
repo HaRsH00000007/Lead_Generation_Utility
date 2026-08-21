@@ -1,0 +1,126 @@
+
+==============================================================================
+QUERY: Accounting firms in New York City
+job geo-5eb4f2fb -> COMPLETED in 282s
+==============================================================================
+
+DISCOVERY
+  listings seen (source pages)............ 57
+  unique companies........................ 737
+  profiles discovered..................... 735
+  profiles resolved....................... 277
+
+CRAWLING
+  domains queued.......................... 120
+  domains crawled......................... 97
+  pages crawled........................... 488
+  domains failed.......................... 12
+  domains blocked......................... 10
+
+LEADS
+  emails found............................ 475
+  named contacts.......................... 169
+  role contacts........................... 240
+  duplicates removed...................... 272
+  final clean leads....................... 203
+
+GEOGRAPHY OF FINAL LEADS
+  exact_city.............................. 2
+  metro_area.............................. 0
+  state................................... 3
+  country................................. 0
+  unknown................................. 63
+  out_of_area............................. 135
+
+GEO CONFIDENCE OF FINAL LEADS
+  company_website......................... 140
+  unknown................................. 63
+
+QUALITY
+  malformed emails........................ 0
+  duplicate emails........................ 0
+  inferred emails......................... 0
+
+THE RATIOS THAT MATTER
+  IN_AREA leads (city+metro+state)........ 5
+  IN_AREA / final leads................... 5/203 = 2.5%
+  IN_AREA / domains crawled............... 5/97 = 0.05
+
+  Sample in-area leads:
+    baggarwal@aggarwalcpa.com                  STATE       Jackson Heights, NY, United    company_website
+    hello@accountaxpert.com                    EXACT_CITY  New York, NY, US               company_website
+    info@vservesolution.com                    EXACT_CITY  New York City, New York, USA   company_website
+    info@jsheld.com                            STATE       Jericho, NY, US                company_website
+    media@jsheld.com                           STATE       Jericho, NY, US                company_website
+
+  Notes:
+    - 675 directory profile(s) were left unopened by the 60-profile budget for this run.
+    - 2 source(s) disallowed automated access and were skipped. This tool does not bypass robots.txt or bot protection.
+    - 460 listing(s) published no company website, so they cannot be crawled for contacts.
+    - 157 further company domain(s) were discovered but exceeded the 120-domain budget for this run.
+    - Browser pages: company 54, directory 47, profile 60 (total 161).
+
+==============================================================================
+QUERY: RPO recruitment agencies in New York City
+job geo-fb7d01e6 -> COMPLETED in 331s
+==============================================================================
+
+DISCOVERY
+  listings seen (source pages)............ 57
+  unique companies........................ 861
+  profiles discovered..................... 858
+  profiles resolved....................... 267
+
+CRAWLING
+  domains queued.......................... 120
+  domains crawled......................... 95
+  pages crawled........................... 459
+  domains failed.......................... 12
+  domains blocked......................... 11
+
+LEADS
+  emails found............................ 368
+  named contacts.......................... 79
+  role contacts........................... 179
+  duplicates removed...................... 223
+  final clean leads....................... 145
+
+GEOGRAPHY OF FINAL LEADS
+  exact_city.............................. 1
+  metro_area.............................. 15
+  state................................... 0
+  country................................. 0
+  unknown................................. 103
+  out_of_area............................. 26
+
+GEO CONFIDENCE OF FINAL LEADS
+  unknown................................. 103
+  company_website......................... 42
+
+QUALITY
+  malformed emails........................ 0
+  duplicate emails........................ 0
+  inferred emails......................... 0
+
+THE RATIOS THAT MATTER
+  IN_AREA leads (city+metro+state)........ 16
+  IN_AREA / final leads................... 16/145 = 11.0%
+  IN_AREA / domains crawled............... 16/95 = 0.17
+
+  Sample in-area leads:
+    bulgaria@devsdata.com                      METRO_AREA  Brooklyn, NY, US               company_website
+    portugal@devsdata.com                      METRO_AREA  Brooklyn, NY, US               company_website
+    romania@devsdata.com                       METRO_AREA  Brooklyn, NY, US               company_website
+    spain@devsdata.com                         METRO_AREA  Brooklyn, NY, US               company_website
+    luke.bartoszek@devsdata.com                METRO_AREA  Brooklyn, NY, US               company_website
+    chicago@devsdata.com                       METRO_AREA  Brooklyn, NY, US               company_website
+    lisbon@devsdata.com                        METRO_AREA  Brooklyn, NY, US               company_website
+    london@devsdata.com                        METRO_AREA  Brooklyn, NY, US               company_website
+
+  Notes:
+    - 798 directory profile(s) were left unopened by the 60-profile budget for this run.
+    - 2 source(s) disallowed automated access and were skipped. This tool does not bypass robots.txt or bot protection.
+    - 594 listing(s) published no company website, so they cannot be crawled for contacts.
+    - 3 contact(s) were published directly on the source listing pages.
+    - 147 further company domain(s) were discovered but exceeded the 120-domain budget for this run.
+    - Browser pages: company 73, directory 48, profile 60 (total 181).

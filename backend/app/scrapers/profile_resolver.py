@@ -243,8 +243,11 @@ class ProfileResolver:
         result.category = structured.get("category", "")[:120]
         result.phone = structured.get("phone", "") or _phone_near_company(page, result.domain)
         result.address = structured.get("address", "")
-        result.city = structured.get("city", "") or (self.intent.city.title() if self.intent.city else "")
-        result.state = structured.get("state", "") or self.intent.state
+        # Only what this profile published. The searched city must never become
+        # the company's city - that is how every candidate ended up looking like
+        # an exact match for the query.
+        result.city = structured.get("city", "")
+        result.state = structured.get("state", "")
         result.country = structured.get("country", "")
         result.postal_code = structured.get("postal", "")
 

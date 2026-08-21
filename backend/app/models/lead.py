@@ -48,6 +48,15 @@ class Lead(Base, TimestampMixin):
     search_city: Mapped[str] = mapped_column(String(120), default="")
     search_state: Mapped[str] = mapped_column(String(120), default="")
     search_country: Mapped[str] = mapped_column(String(120), default="")
+    #: Finer-grained geography than area_match, decided before the crawl:
+    #: EXACT_CITY | METRO_AREA | STATE | COUNTRY | UNKNOWN | OUT_OF_AREA.
+    geo_tier: Mapped[str] = mapped_column(String(16), default="UNKNOWN", index=True)
+    #: Which public surface the location came from. Never inferred.
+    geo_confidence: Mapped[str] = mapped_column(String(24), default="unknown")
+    #: The company's own published location text the verdict rested on, and the
+    #: page it was read from. Never the searched city, never the directory's.
+    geo_matched_on: Mapped[str] = mapped_column(String(200), default="")
+    geo_source_url: Mapped[str] = mapped_column(Text, default="")
     #: IN_AREA | OUT_OF_AREA | UNKNOWN. UNKNOWN means the company published no
     #: location - it is not a judgement, and never a reason to drop a lead.
     area_match: Mapped[str] = mapped_column(String(16), default="UNKNOWN", index=True)

@@ -20,6 +20,15 @@ from ..scraper.validators import registrable_domain
 logger = logging.getLogger(__name__)
 
 
+#: Bump this whenever profile extraction changes what it writes to the cache.
+#: Rows stamped with a different version are ignored rather than trusted.
+#:
+#: v2: the searched city was being stamped onto every candidate, so 424 of 575
+#: cached rows recorded a company location of "New York City" that no page ever
+#: published. Cached geography cannot be trusted across a change like that.
+CACHE_LOGIC_VERSION = 2
+
+
 def load_known(profile_urls: list[str]) -> dict[str, ProfileCache]:
     """Cached rows for the given profile URLs, keyed by URL."""
     if not profile_urls:

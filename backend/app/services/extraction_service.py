@@ -33,6 +33,19 @@ from ..scraper.scorer import is_low_quality, score_all
 from ..scraper.source_analyzer import SearchIntent, relevance_for
 from ..scraper.validators import registrable_domain
 from ..discovery.engine import DiscoveryEngine, DiscoveryOutcome
+from ..discovery.geo_probe import (
+    GeoProbe,
+    GeoProbeStats,
+    apply_probe,
+    deep_crawl_allowed,
+)
+from ..discovery.geography import (
+    GeoConfidence,
+    GeoTier,
+    classify_geography,
+    rank_candidates,
+    tier_counts,
+)
 from ..discovery.models import BusinessCandidate, InputKind, merge_by_domain
 from ..discovery.url_classifier import UrlKind
 from ..scrapers.profile_resolver import ProfileResolver
@@ -217,6 +230,16 @@ class ExtractionPipeline:
         self.cancel_event = cancel_event or asyncio.Event()
         self.counters = RunCounters()
         self._discovery_report: dict = {}
+        #: {GeoTier: count} over everything discovery found, before the budget
+        #: was applied - so a run can show what it chose not to crawl.
+        # Crawler-engine settings: the geo probe's page budget and the
+        # deep-crawl gating policy live here, not in Settings.
+        from ..crawler.config import crawl_config as _crawl_config
+        self.crawl_config = _crawl_config
+        self._geo_plan: dict = {}
+        #: {domain: GeoProbeResult} from the cheap pre-crawl geo pass.
+        self._geo_results: dict = {}
+        self._geo_stats = None
         #: Pages fetched before the crawl stage, so the funnel counts them once.
         self._pages_already_fetched = 0
         #: Name of the organisation that owns the source page, when the source
@@ -709,6 +732,9 @@ class ExtractionPipeline:
         self.counters.relevant_domains = outcome.stats.relevant_domains
         self.counters.notes.extend(outcome.notes)
         self._discovery_report = outcome.as_dict()
+        self._discovery_report["geo_plan"] = dict(self._geo_plan)
+        if self._geo_stats is not None:
+            self._discovery_report["geo_probe"] = self._geo_stats.as_dict()
         self._pages_already_fetched = outcome.stats.pages_processed + outcome.stats.profiles_fetched
 
         await self._save_discovery_sources(outcome)
@@ -720,6 +746,9 @@ class ExtractionPipeline:
                 f"{len(source_leads)} contact(s) were published directly on the "
                 "source listing pages."
             )
+
+        # ---- geo discovery, before the expensive crawl -------------------
+        await self._geo_probe(fetcher, outcome, structured)
 
         targets = self._targets_from_businesses(outcome)
         self.counters.domains_queued = len(targets)
@@ -738,13 +767,82 @@ class ExtractionPipeline:
             )
         return targets, source_leads, intent
 
+    async def _geo_probe(self, fetcher: Fetcher, outcome: DiscoveryOutcome, structured) -> None:
+        """Read each company's own location off its own site, cheaply.
+
+        This is the stage that makes geographic gating possible at all. The
+        directories publish no company address, so before this existed every
+        candidate reached the crawl as UNKNOWN and the budget went on companies
+        that could never qualify - measured at 5 in-area leads from 97 deep
+        crawls.
+        """
+        self._geo_stats = GeoProbeStats()
+        self._geo_stats.companies_discovered = len(outcome.businesses)
+        self._geo_results = {}
+        if not self.crawl_config.geo_probe_enabled:
+            return
+
+        crawlable = [b for b in outcome.businesses if b.domain]
+        if not crawlable:
+            return
+
+        await self._set_status(
+            JobStatus.RUNNING, JobStage.RESOLVING_PROFILES, 27,
+            f"Checking where {len(crawlable)} companies are, before crawling them...",
+        )
+
+        probe = GeoProbe(fetcher, config=self.settings,
+                         crawl_config=self.crawl_config, intent=structured)
+        results = await probe.probe_many(crawlable, should_stop=self.cancelled)
+        self._geo_results = results
+        self._raise_if_cancelled()
+
+        for business in crawlable:
+            result = results.get(business.domain)
+            if result is None:
+                continue
+            apply_probe(business, result)
+            eligible = deep_crawl_allowed(result.verdict.tier, self.crawl_config)
+            self._geo_stats.record(result, eligible=eligible)
+
+        stats = self._geo_stats
+        self.counters.notes.append(
+            f"Geo probe: {stats.geo_probe_attempted} companies checked "
+            f"({stats.geo_probe_http} over HTTP, {stats.geo_probe_browser} needed a browser); "
+            f"{stats.deep_crawl_eligible} eligible for the deep crawl, "
+            f"{stats.deep_crawl_skipped_out_of_area} skipped as out of area."
+        )
+        await self._set_status(
+            JobStatus.RUNNING, JobStage.RESOLVING_DOMAINS, 30,
+            f"{stats.deep_crawl_eligible} of {stats.geo_probe_attempted} companies "
+            f"are in or near the target area.",
+        )
+
     def _targets_from_businesses(self, outcome: DiscoveryOutcome) -> list[DomainTarget]:
-        """Turn discovered businesses into crawl targets, best first."""
+        """Turn discovered businesses into crawl targets, most qualified first.
+
+        Ordering is geographic before it is anything else. The sources are
+        global - The Manifest's accounting listing has no location filter - so
+        taking the first N discovered companies spends the budget on whoever
+        the directory happened to list first. Ranking by published location
+        first spends the same budget on companies that can actually answer the
+        query. Out-of-area candidates are kept, at the back, not discarded.
+        """
         limit = self.overrides.max_domains or self.settings.max_domains_per_run
         targets: list[DomainTarget] = []
         seen: set[str] = set()
 
-        for business in outcome.businesses:
+        ranked = rank_candidates(outcome.businesses, self.parsed.intent)
+        self._geo_plan = tier_counts([verdict for _, verdict in ranked])
+        probed = getattr(self, "_geo_results", {}) or {}
+        for business, verdict in ranked:
+            # The probe looked at the company's own site, so its verdict
+            # supersedes anything inferred from the listing.
+            probe = probed.get(business.domain)
+            if probe is not None:
+                verdict = probe.verdict
+                if not deep_crawl_allowed(verdict.tier, self.crawl_config):
+                    continue
             if not business.domain or business.domain in seen:
                 continue
             if business.relevance < self.settings.min_domain_relevance:
@@ -753,6 +851,10 @@ class ExtractionPipeline:
             seeds = [business.website_url] if business.website_url else []
             targets.append(
                 DomainTarget(
+                    geo_tier=verdict.tier.value,
+                    geo_confidence=verdict.confidence.value,
+                    geo_matched_on=verdict.matched_on[:200],
+                    geo_source_url=(probe.source_url if probe is not None else ""),
                     domain=business.domain,
                     candidates=[
                         Candidate(url=url, domain=business.domain, host=business.domain,
@@ -1034,6 +1136,35 @@ class ExtractionPipeline:
                 intent_country=getattr(intent, "country", ""),
             )
             for lead in built:
+                # The listing gave us a tier before the crawl; the company's
+                # own site is better evidence, so re-read it when the pages we
+                # fetched published an address. Only ever an upgrade in
+                # evidence quality - never a relabelling of a known location.
+                lead.geo_tier = target.geo_tier or "UNKNOWN"
+                lead.geo_confidence = target.geo_confidence or "unknown"
+                lead.geo_matched_on = target.geo_matched_on or ""
+                lead.geo_source_url = target.geo_source_url or ""
+                if lead.city or lead.address:
+                    own = classify_geography(
+                        company_city=lead.city,
+                        company_state=lead.state,
+                        company_country=lead.country,
+                        company_address=lead.address,
+                        company_postal_code=lead.postal_code,
+                        search_city=intent.city,
+                        search_state=intent.state,
+                        search_country=getattr(intent, "country", ""),
+                        confidence=GeoConfidence.COMPANY_WEBSITE,
+                    )
+                    # The company's own site is authoritative: it replaces the
+                    # directory's weaker evidence in either direction. Treating
+                    # it as an upgrade-only would leave an offshore firm sitting
+                    # at UNKNOWN because OUT_OF_AREA "ranks worse".
+                    if own.tier is not GeoTier.UNKNOWN:
+                        lead.geo_tier = own.tier.value
+                        lead.geo_confidence = own.confidence.value
+                        lead.geo_matched_on = own.matched_on[:200]
+                        lead.geo_source_url = lead.contact_page_url or lead.geo_source_url
                 self._stamp_provenance(
                     lead,
                     source_type=target.source_type,
@@ -1274,6 +1405,10 @@ class ExtractionPipeline:
                         source_domain=lead.source_domain[:255],
                         source_type=lead.source_type[:32],
                         source_name=lead.source_name[:160],
+                        geo_tier=lead.geo_tier[:16],
+                        geo_confidence=lead.geo_confidence[:24],
+                        geo_matched_on=lead.geo_matched_on[:200],
+                        geo_source_url=lead.geo_source_url,
                         discovery_sources=lead.discovery_sources[:20],
                         directory_profile_url=lead.directory_profile_url,
                         company_website=lead.company_website,
