@@ -21,10 +21,51 @@ const SOURCE_TYPE_LABEL: Record<string, string> = {
 const INPUT_TYPES: Array<{ value: InputType; label: string; hint: string }> = [
   { value: 'auto', label: 'Auto Detect', hint: 'Work out what you pasted' },
   { value: 'query', label: 'Search Query', hint: 'Discover public sources' },
-  { value: 'url', label: 'Public URL', hint: 'Crawl this page directly' },
+  { value: 'url', label: 'Public URL', hint: 'Crawl these pages directly — one or many' },
 ]
 
 const TARGET_OPTIONS = [50, 100, 250, 500, 1000, 2500, 5000, 10000]
+
+/**
+ * Split a paste into entries the way the server does: lines, commas and
+ * semicolons separate, and a line only splits on spaces when it holds more
+ * than one URL. Purely for the count shown next to the box - the server
+ * splits again and its answer is the one that runs.
+ */
+function splitEntries(value: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const line of value.split(/[\r\n,;]+/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const tokens = trimmed.split(/\s+/).map(clean).filter(Boolean)
+    const entries = tokens.filter(isUrlLike).length > 1 ? tokens : [clean(trimmed)]
+    for (const entry of entries) {
+      const key = entry.toLowerCase()
+      if (!entry || seen.has(key)) continue
+      seen.add(key)
+      out.push(entry)
+    }
+  }
+  return out
+}
+
+/** Strip list decoration: "1. ", "- ", quotes, and trailing punctuation. */
+function clean(part: string): string {
+  return part
+    .trim()
+    .replace(/^(?:[-*•]\s*|\d{1,3}[.)]\s*)+/, '')
+    .replace(/^['"<>[\]()]+|['"<>[\]()]+$/g, '')
+    .replace(/[.,;]+$/, '')
+    .trim()
+}
+
+function isUrlLike(value: string): boolean {
+  const text = value.trim()
+  if (!text) return false
+  if (/^https?:\/\//i.test(text)) return true
+  return !text.includes(' ') && /^[\w-]+(\.[\w-]+)+/.test(text)
+}
 
 /** Client-side guess, purely to label the box before the server answers. */
 function guessKind(value: string): 'SEARCH_QUERY' | 'SEARCH_URL' | 'DIRECT_WEBPAGE' | '' {
@@ -55,6 +96,15 @@ export function SourceForm({ onSubmit, onAnalyze, busy, limits }: Props) {
 
   const num = (value: string) => (value.trim() === '' ? undefined : Number(value))
   const detected = inputType === 'auto' ? guessKind(input) : ''
+
+  // Public URL mode takes a list, so it gets a box you can paste a list into.
+  const isUrlList = inputType === 'url'
+  const entries = isUrlList ? splitEntries(input) : []
+  const urlCount = entries.filter(isUrlLike).length
+  // The box grows a line at a time with what is pasted, plus one spare line to
+  // type into. There is no cap here - CSS stops it at 40vh and scrolls, so a
+  // hundred URLs neither run off the screen nor hide behind a tiny window.
+  const inputRows = Math.max(2, input.split('\n').length + 1)
 
   // Any edit invalidates a preview that described the previous input.
   useEffect(() => { setPreview(null) }, [input, inputType])
@@ -92,30 +142,69 @@ export function SourceForm({ onSubmit, onAnalyze, busy, limits }: Props) {
       <form className="hero" onSubmit={submit}>
         <h1>Lead Generation</h1>
         <p className="lede">
-          Enter a <b>search query</b> such as “Law firms in New York City”, or paste a{' '}
-          <b>public directory URL</b>. A search-engine URL works too — its search phrase is
-          read out of the address and used as the query. Search engines are never crawled.
+          {isUrlList ? (
+            <>
+              Paste one <b>public directory URL</b> per line — or several, separated by
+              commas. They are crawled in one run and the companies they list are merged,
+              so a firm that appears in three directories is still crawled once.
+            </>
+          ) : (
+            <>
+              Enter a <b>search query</b> such as “Law firms in New York City”, or paste a{' '}
+              <b>public directory URL</b>. A search-engine URL works too — its search phrase is
+              read out of the address and used as the query. Search engines are never crawled.
+            </>
+          )}
         </p>
 
-        <label className="field-label" htmlFor="lead-input">Search query or public source</label>
-        <div className="url-row">
-          <input
-            id="lead-input"
-            className="url-input"
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="Law firms in New York City"
-            spellCheck={false}
-            autoComplete="off"
-          />
-          <button className="btn" type="button" onClick={check} disabled={!input.trim() || checking || busy}>
-            {checking ? 'Checking…' : 'Check input'}
-          </button>
-          <button className="btn btn-primary" type="submit" disabled={!input.trim() || busy}>
-            {busy ? 'Discovering…' : 'Start Discovery'}
-          </button>
+        <label className="field-label" htmlFor="lead-input">
+          {isUrlList ? 'Public URLs — one per line' : 'Search query or public source'}
+        </label>
+        <div className={`url-row${isUrlList ? ' url-row-stacked' : ''}`}>
+          {isUrlList ? (
+            <textarea
+              id="lead-input"
+              className="url-input url-textarea"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={'https://clutch.co/hr/recruiting\nhttps://themanifest.com/hr/recruiting\nhttps://www.goodfirms.co/directory/hr'}
+              rows={inputRows}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          ) : (
+            <input
+              id="lead-input"
+              className="url-input"
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Law firms in New York City"
+              spellCheck={false}
+              autoComplete="off"
+            />
+          )}
+          <div className="url-actions">
+            <button className="btn" type="button" onClick={check} disabled={!input.trim() || checking || busy}>
+              {checking ? 'Checking…' : 'Check input'}
+            </button>
+            <button className="btn btn-primary" type="submit" disabled={!input.trim() || busy}>
+              {busy ? 'Discovering…' : 'Start Discovery'}
+            </button>
+          </div>
         </div>
+
+        {isUrlList && input.trim() && (
+          <p className="url-count">
+            {urlCount} URL{urlCount === 1 ? '' : 's'} ready to crawl
+            {entries.length > urlCount && (
+              <span className="url-count-bad">
+                {' '}· {entries.length - urlCount} line
+                {entries.length - urlCount === 1 ? '' : 's'} not a URL, and will be skipped
+              </span>
+            )}
+          </p>
+        )}
 
         <div className="input-controls">
           <fieldset className="radio-group">
@@ -328,7 +417,64 @@ function SearchPreview({ result }: { result: InputAnalysis }) {
   )
 }
 
+/**
+ * Preflight for a list of pasted URLs. Every page is reported on its own -
+ * a run over ten directories where two are blocked should say which two,
+ * before it starts, rather than after.
+ */
+function MultiPagePreview({ result }: { result: InputAnalysis }) {
+  const pages = result.pages
+  const readable = pages.filter((p) => p.reachable)
+  const domains = readable.reduce((sum, p) => sum + p.candidate_domains, 0)
+  const tone = readable.length === 0 ? 'notice-error' : result.warning ? 'notice-warn' : 'notice-good'
+
+  return (
+    <div className={`notice ${tone}`}>
+      <span className="notice-icon">{readable.length === pages.length ? '✓' : '⚠'}</span>
+      <div style={{ flex: 1 }}>
+        <strong>
+          {readable.length} of {pages.length} pages readable
+          {readable.length > 0 && ` — ${domains} company domain${domains === 1 ? '' : 's'} visible`}
+        </strong>
+
+        <ul className="plan-list url-list">
+          {pages.map((page) => (
+            <li key={page.url} className={page.reachable ? '' : 'url-list-bad'}>
+              <span className="url-list-mark">{page.reachable ? '✓' : '✕'}</span>
+              <span className="url-list-url">{page.url}</span>
+              <span className="cell-muted">
+                {page.reachable
+                  ? ` — ${SOURCE_TYPE_LABEL[page.source_type] ?? page.source_type}, ${page.candidate_domains} domain${page.candidate_domains === 1 ? '' : 's'}`
+                  : ` — ${page.fetch_status || 'unreadable'}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+
+        {result.skipped_urls.length > 0 && (
+          <>
+            <div className="filter-group-label" style={{ marginTop: 10 }}>
+              Not crawled ({result.skipped_urls.length})
+            </div>
+            <ul className="plan-list url-list">
+              {result.skipped_urls.map((entry) => (
+                <li key={entry.name} className="url-list-bad">
+                  <span className="url-list-mark">✕</span>
+                  <span className="url-list-url">{entry.name}</span>
+                  <span className="cell-muted"> — {entry.detail || entry.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function PagePreview({ result }: { result: InputAnalysis }) {
+  if (result.pages.length > 1) return <MultiPagePreview result={result} />
+
   const page: PageAnalysis | null = result.page
   if (!page) return null
 

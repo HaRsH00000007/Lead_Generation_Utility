@@ -22,7 +22,7 @@ from ..db.base import Base, TimestampMixin
 
 
 class LeadJob(Base, TimestampMixin):
-    """One end-to-end run started from a single pasted URL."""
+    """One end-to-end run: a search query, or one or more pasted URLs."""
 
     __tablename__ = "lead_jobs"
 
@@ -30,6 +30,11 @@ class LeadJob(Base, TimestampMixin):
     job_id: Mapped[str] = mapped_column(String(36), unique=True, index=True, nullable=False)
 
     source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Every page a direct-URL run was told to crawl, in the order given. A
+    #: single-URL run stores one entry, so nothing has to special-case it.
+    #: Rows written before this column existed read back NULL - always go
+    #: through ``source_url_list`` rather than touching this directly.
+    source_urls: Mapped[list] = mapped_column(JSON, default=list)
     source_domain: Mapped[str] = mapped_column(String(255), index=True, default="")
     source_type: Mapped[str] = mapped_column(String(32), default=SourceType.UNKNOWN.value)
 
@@ -100,6 +105,15 @@ class LeadJob(Base, TimestampMixin):
     source_pages = relationship("SourcePage", back_populates="job", cascade="all, delete-orphan")
 
     __table_args__ = (Index("ix_jobs_status_created", "status", "created_at"),)
+
+    @property
+    def source_url_list(self) -> list[str]:
+        """Every source URL, whatever the row's vintage.
+
+        A job written before ``source_urls`` existed reads back NULL there, so
+        fall back to the single ``source_url`` it did store.
+        """
+        return list(self.source_urls or ([self.source_url] if self.source_url else []))
 
     def funnel(self) -> dict:
         """The mandatory discovery funnel, in order.

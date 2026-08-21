@@ -26,24 +26,43 @@ _ALLOWED_SCHEMES = ("http", "https")
 _SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*):")
 
 
+#: A single query or URL stays well under this; the ceiling exists so a list
+#: of pasted URLs is not truncated at one URL's worth of characters.
+MAX_INPUT_LENGTH = 32768
+#: How many URLs one run may be given. Past this the run is a crawl of its own.
+MAX_INPUT_URLS = 100
+
+
 def _check_user_input(value: str) -> str:
-    """Accept a search phrase or an http(s) URL; reject anything else.
+    """Accept a search phrase, an http(s) URL, or a list of URLs.
 
     Deliberately does *not* coerce the value into a URL: at this point we do
     not yet know whether it is one, and turning "law firms in nyc" into
     "https://law firms in nyc" would destroy the query.
+
+    Every entry is scheme-checked, not just the first. Checking only the head
+    of a multi-URL paste would let ``file://`` through on line two.
     """
+    from ..source.analyzer import split_urls
+
     value = (value or "").strip()
     if not value:
         raise ValueError("Enter a search query or a public URL.")
-    if len(value) > 2048:
+    if len(value) > MAX_INPUT_LENGTH:
         raise ValueError("That input is too long.")
-    scheme = _SCHEME_RE.match(value)
-    if scheme and scheme.group(1).lower() not in _ALLOWED_SCHEMES:
+
+    entries = split_urls(value) or [value]
+    if len(entries) > MAX_INPUT_URLS:
         raise ValueError(
-            f"Scheme '{scheme.group(1)}' is not allowed. Only http:// and https:// URLs "
-            "can be processed."
+            f"That is {len(entries)} entries. Up to {MAX_INPUT_URLS} URLs can be run at once."
         )
+    for entry in entries:
+        scheme = _SCHEME_RE.match(entry)
+        if scheme and scheme.group(1).lower() not in _ALLOWED_SCHEMES:
+            raise ValueError(
+                f"Scheme '{scheme.group(1)}' is not allowed. Only http:// and https:// URLs "
+                "can be processed."
+            )
     return value
 
 
@@ -131,6 +150,9 @@ class JobFunnel(BaseModel):
 class JobResponse(BaseModel):
     job_id: str
     source_url: str
+    #: Every page a direct-URL run was given. One entry for a single URL,
+    #: empty for a search run that had no URL at all.
+    source_urls: list[str] = Field(default_factory=list)
     source_domain: str = ""
     source_type: str
     input_kind: str = "DIRECT_WEBPAGE"
@@ -319,7 +341,15 @@ class InputAnalysisResponse(BaseModel):
     skipped_sources: list[SkippedSource] = Field(default_factory=list)
     entry_urls: list[str] = Field(default_factory=list)
     # Page preflight (direct URL only).
+    #: Every URL that would be crawled, in the order the user listed them.
+    urls: list[str] = Field(default_factory=list)
+    #: The first page, kept so existing clients keep working unchanged.
     page: AnalyzeUrlResponse | None = None
+    #: Every page that would be crawled, preflighted in parallel. Holds the
+    #: same single entry as ``page`` when only one URL was given.
+    pages: list[AnalyzeUrlResponse] = Field(default_factory=list)
+    #: URLs in the paste that will not be crawled, with the reason why.
+    skipped_urls: list[SkippedSource] = Field(default_factory=list)
 
 
 class AnalyzeUrlResponse(BaseModel):

@@ -2,10 +2,10 @@
 
 A standalone **Lead Discovery & Extraction Engine**.
 
-You give it either a **search query** or a **public webpage URL**. It works out
-which you meant, finds the companies, crawls their public pages, extracts B2B
-contact information, then cleans, deduplicates, scores and presents the results
-for email marketing.
+You give it either a **search query** or one or more **public webpage URLs**. It
+works out which you meant, finds the companies, crawls their public pages,
+extracts B2B contact information, then cleans, deduplicates, scores and presents
+the results for email marketing.
 
 ```
                           INPUT DETECTOR
@@ -108,6 +108,7 @@ accepted, and the type is detected automatically (you can override it with the
 | `Law firms in New York City` | `SEARCH_QUERY` | The query is expanded and matched against the source registry; the selected public directories are scraped. |
 | `https://www.google.com/search?q=Law+firms+in+New+York+City` | `SEARCH_URL` | The `q` parameter is read and used as the query. **Google is not fetched.** |
 | `https://www.chambers-associate.com/law-firms/...` | `PUBLIC_WEBPAGE` | The page is fetched and crawled directly, exactly as before. |
+| Several URLs, one per line | `PUBLIC_WEBPAGE` | Every page is crawled in one run — see *Several URLs at once* below. |
 
 **Check input** previews what will happen. For the two search inputs it answers
 entirely offline — no HTTP request is made at all — and shows the parsed intent,
@@ -116,6 +117,41 @@ be skipped and why.
 
 **Target leads** widens discovery (more sources, more domains). It is a budget,
 not a promise: see *No guarantees about volume* below.
+
+### Several URLs at once
+
+**Public URL** mode takes a list, not one address. Paste one URL per line (or
+separate them with commas or semicolons); list decoration like `1.` or `-` is
+stripped, and the same URL twice is crawled once.
+
+```
+https://clutch.co/hr/recruiting
+https://themanifest.com/hr/recruiting
+https://www.goodfirms.co/directory/hr
+```
+
+The whole list is one run, and it behaves as one run rather than three:
+
+* **Companies are merged.** A firm listed by all three directories is crawled
+  once, not three times, and produces one set of leads.
+* **The budgets are shared.** `max_domains`, the page budget and the directory
+  profile budget belong to the run, so ten directories cannot cost ten times a
+  single directory's crawl. Pages are read in the order you listed them, so the
+  budget is spent on your first choices.
+* **One bad page costs only itself.** A URL that is blocked, 404s or times out
+  is recorded in the run notes and the failure breakdown, and the rest of the
+  list still runs. A single-URL run that cannot be read still fails, because
+  there would be nothing left to do.
+* **Non-URLs and search engines are reported, not run.** A line that is not a
+  URL, or a Google/Bing results URL pasted among the directories, is listed
+  under *Not crawled* with the reason. Search engines are still never fetched.
+
+**Check input** preflights every URL in parallel and shows, per URL, whether it
+could be read and how many company domains are visible on it — before the run
+starts.
+
+Auto Detect handles a pasted list too, as long as every line is a URL. Anything
+less certain is read as a search query, as before.
 
 ### Which source pages work best
 

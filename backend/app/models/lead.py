@@ -39,9 +39,18 @@ class Lead(Base, TimestampMixin):
 
     # --- location ---------------------------------------------------------
     address: Mapped[str] = mapped_column(Text, default="")
+    #: The company's own published location, never the search query's.
     city: Mapped[str] = mapped_column(String(120), default="", index=True)
     state: Mapped[str] = mapped_column(String(120), default="")
     country: Mapped[str] = mapped_column(String(120), default="")
+    #: What was searched for, kept separately so the two can be compared
+    #: instead of one silently standing in for the other.
+    search_city: Mapped[str] = mapped_column(String(120), default="")
+    search_state: Mapped[str] = mapped_column(String(120), default="")
+    search_country: Mapped[str] = mapped_column(String(120), default="")
+    #: IN_AREA | OUT_OF_AREA | UNKNOWN. UNKNOWN means the company published no
+    #: location - it is not a judgement, and never a reason to drop a lead.
+    area_match: Mapped[str] = mapped_column(String(16), default="UNKNOWN", index=True)
     postal_code: Mapped[str] = mapped_column(String(32), default="")
 
     # --- classification ---------------------------------------------------
@@ -118,6 +127,10 @@ class Lead(Base, TimestampMixin):
             "city": self.city,
             "state": self.state,
             "country": self.country,
+            "search_city": self.search_city or "",
+            "search_state": self.search_state or "",
+            "search_country": self.search_country or "",
+            "area_match": self.area_match or "UNKNOWN",
             "postal_code": self.postal_code,
             "industry": self.industry,
             "business_category": self.business_category,

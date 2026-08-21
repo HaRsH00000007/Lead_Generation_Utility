@@ -151,6 +151,80 @@ class TestEmailValidation:
         assert not is_valid_email(email)
 
 
+class TestAssetFilenamesAreNotEmails:
+    """Regression: responsive-image filenames were being stored as leads.
+
+    Every string below was actually extracted and written to a CSV during the
+    accounting benchmark. They come from WordPress-style responsive variants,
+    where the plugin appends a size suffix *after* the density marker - the one
+    shape the original rule could not see.
+    """
+
+    #: Verbatim from the accounting run's leads table.
+    MEASURED_FALSE_POSITIVES = [
+        "logos-all@2x-1.png",
+        "logos-all@2x-1-1024x111.png",
+        "logos-all@2x-1-300x33.png",
+        "logos-all@2x-1-768x83.png",
+        "logos-mobile@2x-300x135.png",
+        "asset-3@300x-1-1024x951.webp",
+        "asset-3@300x-1-1536x1427.webp",
+        "asset-3@300x-1-300x279.webp",
+        "asset-3@300x-1-484x450.webp",
+        "group-570@2x-2-pifrfv3tpoplglj3p5yka20hwpgl933vsnqgtwjti0.png",
+        "group-571@2x-1-rihhl73floifwpb4jcn9v.png",
+        "nimbl_illustration_type@2x-1024x1024.webp",
+    ]
+
+    @pytest.mark.parametrize("email", MEASURED_FALSE_POSITIVES)
+    def test_measured_false_positives_are_rejected(self, email):
+        assert not is_valid_email(email)
+
+    @pytest.mark.parametrize(
+        "email",
+        [
+            "logo@2x.png", "icon@3x.svg", "banner@2x.avif", "sprite@1x.gif",
+            "photo@2x-768x83.jpeg", "hero@2x-1.ico", "doc@2x-1.pdf",
+            "bundle@2x-1.js", "styles@2x.css", "font@2x-1.woff2",
+            "img@2x.tiff", "clip@2x-1.mp4", "data@2x.json", "map@2x-1.xml",
+        ],
+    )
+    def test_every_asset_extension_family_is_rejected(self, email):
+        assert not is_valid_email(email)
+
+    @pytest.mark.parametrize(
+        "email",
+        [
+            # Density markers as the whole domain, with no extension left.
+            "logo@2x", "logo@300x",
+        ],
+    )
+    def test_bare_density_markers_are_rejected(self, email):
+        assert not is_valid_email(email)
+
+    @pytest.mark.parametrize(
+        "email",
+        [
+            # Real addresses that merely *look* like the rejected shapes. The
+            # rules must be narrow enough to leave every one of these alone.
+            "info@2xtechnology.com",
+            "max2x@firm.com",
+            "hello@x2.io",
+            "sales@360imaging.com",
+            "contact@3m.com",
+            "x@ico-partners.com",
+            "team@pixel4x.dev",
+            "claus.frank@getsix.pl",
+            "john@halebrooks-demo.com",
+            "png@designstudio.com",
+            "webp.support@imagelab.co.uk",
+            "svg@svgator.com",
+        ],
+    )
+    def test_legitimate_lookalikes_are_kept(self, email):
+        assert is_valid_email(email)
+
+
 class TestEmailClassification:
     @pytest.mark.parametrize(
         "email",

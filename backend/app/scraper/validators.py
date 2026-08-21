@@ -46,9 +46,35 @@ EMAIL_RE = re.compile(
     r"(?![A-Za-z0-9\-])"
 )
 
-# Image/asset filenames frequently look like emails after minification, e.g.
-# "logo@2x.png". Reject those explicitly.
-ASSET_LIKE_RE = re.compile(r"@\d+x\.(png|jpe?g|gif|webp|svg)$", re.I)
+# Asset filenames look exactly like emails once a responsive-image plugin has
+# been at them: "logos-all@2x-1.png", "asset-3@300x-1-1024x951.webp". The old
+# rule only caught the extension sitting immediately after "@2x", which is the
+# one shape WordPress does *not* produce - it inserts a size suffix first.
+#
+# Three independent rules catch the family, so a new variant has to defeat all
+# three. None of them can match a real address: no mail domain ends in .png,
+# and no mail domain's first label is "2x-1".
+ASSET_EXTENSIONS = {
+    # images
+    "png", "jpg", "jpeg", "jpe", "gif", "webp", "svg", "svgz", "avif", "ico",
+    "bmp", "tif", "tiff", "heic", "heif",
+    # documents and media that appear in asset paths
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "mp3", "mp4", "webm",
+    "mov", "avi", "wav", "ogg",
+    # web assets
+    "css", "scss", "less", "js", "mjs", "cjs", "json", "xml", "map",
+    "woff", "woff2", "ttf", "otf", "eot",
+}
+
+#: "logo@2x.png" - the extension straight after the density marker.
+ASSET_LIKE_RE = re.compile(
+    r"@\d+(?:x|px)[-_.]?.*\.(?:" + "|".join(sorted(ASSET_EXTENSIONS)) + r")$", re.I
+)
+
+#: A domain label that is a pixel-density or dimension marker rather than a
+#: hostname: "2x", "2x-1", "300x-1-1024x951". Deliberately narrow - it must be
+#: digits/x/separators throughout, so "2xtechnology.com" is untouched.
+DENSITY_LABEL_RE = re.compile(r"^\d+(?:x|px)(?:[-_][0-9]+(?:x[0-9]+)?)*$", re.I)
 
 
 class UrlValidationError(ValueError):
@@ -263,6 +289,17 @@ def is_valid_email(email: str) -> bool:
         return False
     tld = domain.rsplit(".", 1)[-1].lower()
     if tld in BLOCKED_TLDS or tld.isdigit():
+        return False
+    # An asset filename's "domain" is really the tail of a filename, so its
+    # last label is a file extension. No mail domain ends in .png or .webp.
+    if tld in ASSET_EXTENSIONS:
+        return False
+    # ...and its first label is the density/size marker the plugin inserted:
+    # "logos-all@2x-1.png" -> domain "2x-1.png" -> first label "2x-1".
+    if DENSITY_LABEL_RE.match(domain.split(".", 1)[0]):
+        return False
+    # A local part that is itself a filename ("hero.png@2x-1.jpg").
+    if local.rsplit(".", 1)[-1].lower() in ASSET_EXTENSIONS and "." in local:
         return False
     # Common false positive: "user@2x" style asset refs, version strings and
     # filenames that survived the regex.

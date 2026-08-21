@@ -26,7 +26,8 @@ from ..models.lead import Lead
 from ..scraper.crawler import DomainCrawlResult
 from ..scraper.deduplicator import deduplicate
 from ..scraper.extractor import PageExtraction
-from ..scraper.fetcher import Fetcher
+from ..crawler.config import BrowserLane
+from ..scraper.fetcher import Fetcher, browser_lane
 from ..scraper.normalizer import NormalizedLead, build_leads, company_name_key
 from ..scraper.scorer import is_low_quality, score_all
 from ..scraper.source_analyzer import SearchIntent, relevance_for
@@ -268,65 +269,106 @@ class ExtractionPipeline:
 
         await self._back_half(fetcher, targets, source_leads, intent)
 
-    # -- front half A: the user gave us a page --------------------------------
+    def _record_browser_spend(self, fetcher: Fetcher) -> None:
+        """Note where the browser budget actually went, per stage.
+
+        Without this the only evidence is a log line per page, which is no use
+        for answering "did listing pages starve profile resolution again?".
+        """
+        by_lane = fetcher.browser_pages_by_lane
+        if not by_lane and not fetcher.browser_pages:
+            return
+        self._discovery_report = dict(self._discovery_report or {})
+        self._discovery_report["browser_pages"] = {
+            "total": fetcher.browser_pages,
+            "by_stage": by_lane,
+            "budgets": {
+                "directory": fetcher.crawl_config.directory_browser_pages,
+                "profile": fetcher.crawl_config.profile_browser_pages,
+                "company": fetcher.crawl_config.company_browser_pages,
+                "run_ceiling": fetcher.crawl_config.max_browser_pages_per_run,
+            },
+        }
+        self.counters.notes.append(
+            "Browser pages: "
+            + ", ".join(f"{stage} {count}" for stage, count in sorted(by_lane.items()))
+            + f" (total {fetcher.browser_pages})."
+        )
+
+    # -- front half A: the user gave us the pages -----------------------------
     async def _front_half_direct_url(
         self, fetcher: Fetcher
     ) -> tuple[list[DomainTarget], list[NormalizedLead], SearchIntent]:
-        # ---- 1. source ----------------------------------------------------
-        await self._set_status(
-            JobStatus.RUNNING, JobStage.FETCHING_SOURCE, 5, "Fetching source page..."
-        )
-        source = await analyze_source(fetcher, self.source_url, self.settings)
-        self._raise_if_cancelled()
+        """Fetch every page the user pasted and merge what they point at.
 
-        analysis = source.analysis
-        assert analysis is not None
-        await self._save_source_page(source)
-        await self._set_status(
-            JobStatus.RUNNING,
-            JobStage.ANALYZING_SOURCE,
-            12,
-            f"Source detected as {analysis.source_type.value.replace('_', ' ').title()}.",
-            source_type=analysis.source_type.value,
-            search_intent=analysis.intent.as_dict(),
-        )
+        Pages are read in the order they were given, so the domain budget is
+        spent on the first-listed sources rather than by luck of scheduling.
+        A page that cannot be read costs only itself: the run continues and
+        records which one failed. That mercy does not apply to a single-page
+        run - there would be nothing left to do, so it still fails honestly.
 
-        # ---- 2. leads present on the source page itself -------------------
+        Company domains are de-duplicated across pages, so three directories
+        that all list the same firm crawl it once.
+        """
+        urls = self.parsed.source_urls or ([self.source_url] if self.source_url else [])
+        total = len(urls)
+
+        targets: list[DomainTarget] = []
+        seen_domains: set[str] = set()
         source_leads: list[NormalizedLead] = []
-        if source.extraction is not None:
-            source_leads.extend(self._leads_from_source_page(source, source.extraction))
-        for extra_page in source.pagination_pages:
-            from ..scraper.extractor import extract_page
+        intent = SearchIntent()
+        read = 0
+        first_error: SourceUnavailableError | None = None
 
-            extra_extraction = extract_page(extra_page, extra_page.url)
-            source_leads.extend(self._leads_from_source_page(source, extra_extraction))
-        if source_leads:
-            self.counters.notes.append(
-                f"{len(source_leads)} contact(s) were published directly on the source page."
+        for position, url in enumerate(urls, start=1):
+            self._raise_if_cancelled()
+            label = f" ({position}/{total})" if total > 1 else ""
+            await self._set_status(
+                JobStatus.RUNNING,
+                JobStage.FETCHING_SOURCE,
+                self._source_progress(position - 1, total),
+                f"Fetching source page{label}...",
+            )
+            try:
+                with browser_lane(BrowserLane.DIRECTORY):
+                    source = await analyze_source(fetcher, url, self.settings)
+            except SourceUnavailableError as exc:
+                if total == 1:
+                    raise
+                first_error = first_error or exc
+                self.counters.failure_breakdown[exc.code] = (
+                    self.counters.failure_breakdown.get(exc.code, 0) + 1
+                )
+                self.counters.notes.append(f"Source page skipped - {url}: {exc}")
+                continue
+
+            read += 1
+            if read == 1:
+                intent = source.intent
+            new_leads, new_targets = await self._ingest_source(
+                fetcher, source, seen_domains=seen_domains, position=position, total=total
+            )
+            source_leads.extend(new_leads)
+            targets.extend(new_targets)
+            seen_domains.update(t.domain for t in new_targets)
+
+        if not read:
+            raise first_error or SourceUnavailableError(
+                "None of the pasted pages could be read.", code="SOURCE_UNAVAILABLE"
             )
 
-        # ---- 3. domain discovery ------------------------------------------
-        await self._set_status(
-            JobStatus.RUNNING, JobStage.DISCOVERING_LINKS, 18, "Discovering candidate links..."
-        )
-        targets, funnel = resolve_domains(source, self.settings, max_domains=self.overrides.max_domains)
-        self.counters.raw_links_found = funnel["raw_links_found"]
-        self.counters.unique_urls = funnel["unique_urls"]
-        self.counters.unique_domains = funnel["unique_domains"]
-        self.counters.relevant_domains = funnel["relevant_domains"]
-        self.counters.domains_queued = funnel["domains_queued"]
-        if funnel["domains_over_budget"]:
-            self.counters.notes.append(
-                f"{funnel['domains_over_budget']} relevant domain(s) exceeded the "
-                f"{self.settings.max_domains_per_run}-domain budget for this run."
-            )
-        if funnel["domains_discarded_irrelevant"]:
-            self.counters.notes.append(
-                f"{funnel['domains_discarded_irrelevant']} domain(s) scored below the "
-                f"relevance threshold ({self.settings.min_domain_relevance}) and were skipped."
+        self.counters.domains_queued = len(targets)
+        if total > 1:
+            # Only meaningful for a multi-page run. A single-page run leaves
+            # these at zero, where they have always been.
+            self.counters.sources_scanned = read
+            self.counters.source_pages_processed = self._pages_already_fetched
+            self.counters.notes.insert(
+                0,
+                f"{read} of {total} pasted pages were read; {len(targets)} unique company "
+                f"domain(s) queued across them.",
             )
 
-        await self._save_domains(targets)
         await self._set_status(
             JobStatus.RUNNING,
             JobStage.RESOLVING_DOMAINS,
@@ -337,29 +379,124 @@ class ExtractionPipeline:
 
         if not targets and not source_leads:
             self.counters.notes.append(
-                "No external company domains were found on this page. It may be a single "
-                "company website rather than a directory, or the links may be rendered by JavaScript."
+                "No external company domains were found on "
+                + ("these pages." if total > 1 else "this page.")
+                + " They may be single company websites rather than directories, or the "
+                "links may be rendered by JavaScript."
             )
 
-        # The source page and its pagination were already fetched.
-        self._pages_already_fetched = 1 + len(source.pagination_pages)
-        self._source_company_name = source.extraction.company_name if source.extraction else ""
+        return targets, source_leads, intent
 
-        # ---- 3b. directory profile resolution -----------------------------
+    def _source_progress(self, done: int, total: int) -> int:
+        """Progress percentage while working through the pasted pages.
+
+        The source stage owns 5-25%; each page gets an equal slice of it so a
+        twenty-URL run does not sit at 5% until the crawl starts.
+        """
+        return 5 + int(20 * done / max(1, total))
+
+    async def _ingest_source(
+        self,
+        fetcher: Fetcher,
+        source: SourceResult,
+        *,
+        seen_domains: set[str],
+        position: int,
+        total: int,
+    ) -> tuple[list[NormalizedLead], list[DomainTarget]]:
+        """Everything one pasted page contributes to the run.
+
+        That is three things: contacts printed on the page itself, the company
+        domains it links to, and the domains hidden behind its profile pages.
+        Domains already queued by an earlier page are dropped here, so the
+        caller only ever receives new ones.
+        """
+        analysis = source.analysis
+        assert analysis is not None
+        await self._save_source_page(source)
+
+        label = f" ({position}/{total})" if total > 1 else ""
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.ANALYZING_SOURCE,
+            self._source_progress(position - 1, total) + 2,
+            f"Source{label} detected as {analysis.source_type.value.replace('_', ' ').title()}.",
+            source_type=analysis.source_type.value,
+            search_intent=analysis.intent.as_dict(),
+        )
+
+        # ---- 1. leads present on the source page itself -------------------
+        leads: list[NormalizedLead] = []
+        if source.extraction is not None:
+            leads.extend(self._leads_from_source_page(source, source.extraction))
+        for extra_page in source.pagination_pages:
+            from ..scraper.extractor import extract_page
+
+            extra_extraction = extract_page(extra_page, extra_page.url)
+            leads.extend(self._leads_from_source_page(source, extra_extraction))
+        if leads:
+            where = f" on {source.url}" if total > 1 else " on the source page"
+            self.counters.notes.append(
+                f"{len(leads)} contact(s) were published directly{where}."
+            )
+
+        # This page and its pagination were fetched, whatever comes next.
+        self._pages_already_fetched += 1 + len(source.pagination_pages)
+        if total == 1:
+            self._source_company_name = (
+                source.extraction.company_name if source.extraction else ""
+            )
+
+        # ---- 2. domain discovery ------------------------------------------
+        await self._set_status(
+            JobStatus.RUNNING,
+            JobStage.DISCOVERING_LINKS,
+            self._source_progress(position - 1, total) + 4,
+            f"Discovering candidate links{label}...",
+        )
+        budget = self.overrides.max_domains or self.settings.max_domains_per_run
+        remaining = max(0, budget - len(seen_domains))
+        found, funnel = resolve_domains(source, self.settings, max_domains=remaining)
+
+        # Counters add up across pages; a single-page run is the same
+        # arithmetic with one term.
+        self.counters.raw_links_found += funnel["raw_links_found"]
+        self.counters.unique_urls += funnel["unique_urls"]
+        self.counters.unique_domains += funnel["unique_domains"]
+        self.counters.relevant_domains += funnel["relevant_domains"]
+        if funnel["domains_over_budget"]:
+            self.counters.notes.append(
+                f"{funnel['domains_over_budget']} relevant domain(s) from {source.url} exceeded "
+                f"the {budget}-domain budget for this run."
+            )
+        if funnel["domains_discarded_irrelevant"]:
+            self.counters.notes.append(
+                f"{funnel['domains_discarded_irrelevant']} domain(s) from {source.url} scored "
+                f"below the relevance threshold ({self.settings.min_domain_relevance}) and were skipped."
+            )
+
+        targets = [t for t in found if t.domain not in seen_domains]
+        if targets:
+            await self._save_domains(targets)
+        queued = set(seen_domains) | {t.domain for t in targets}
+        self.counters.domains_queued = len(queued)
+
+        # ---- 3. directory profile resolution ------------------------------
         # A listing that links each business to its own profile page on the
         # directory exposes almost no external domains to link-based discovery.
         # Opening those profiles is where the company websites actually come
         # from. Costs nothing on a page that has no profile links.
         extra_targets, profile_leads = await self._resolve_source_profiles(
-            fetcher, source, existing=[t.domain for t in targets]
+            fetcher, source, existing=sorted(queued)
         )
         if extra_targets:
+            extra_targets = [t for t in extra_targets if t.domain not in queued]
             targets.extend(extra_targets)
-            self.counters.domains_queued = len(targets)
-            await self._save_domains(extra_targets)
-        source_leads.extend(profile_leads)
+            if extra_targets:
+                await self._save_domains(extra_targets)
+        leads.extend(profile_leads)
 
-        return targets, source_leads, source.intent
+        return leads, targets
 
     async def _resolve_source_profiles(
         self, fetcher: Fetcher, source: SourceResult, *, existing: list[str]
@@ -372,35 +509,52 @@ class ExtractionPipeline:
         if not candidates:
             return [], []
 
-        self.counters.profiles_discovered = len(candidates)
-        budget = self.settings.discovery_max_profile_fetches
+        self.counters.profiles_discovered += len(candidates)
+        # The budget belongs to the run, not to each pasted page: ten
+        # directories must not open ten times as many profiles as one.
+        budget = max(
+            0, self.settings.discovery_max_profile_fetches - self.counters.profiles_fetched
+        )
+        if not budget:
+            self.counters.notes.append(
+                f"{len(candidates)} directory profile(s) on {source.url} were left unopened - "
+                f"the {self.settings.discovery_max_profile_fetches}-profile budget for this run "
+                "was already spent."
+            )
+            return [], []
+
         await self._set_status(
             JobStatus.RUNNING,
             JobStage.RESOLVING_PROFILES,
             20,
             f"Opening {min(len(candidates), budget)} directory profile page(s) to find company websites...",
-            counters={"profiles_discovered": len(candidates)},
+            counters={"profiles_discovered": self.counters.profiles_discovered},
         )
 
         resolver = ProfileResolver(fetcher, config=self.settings, intent=source.intent)
-        resolved = await resolver.resolve_many(
-            candidates, limit=budget, should_stop=self.cancelled
-        )
+        # This is the stage that turns a directory listing into company
+        # websites, so it gets its own, much larger browser allowance.
+        with browser_lane(BrowserLane.PROFILE):
+            resolved = await resolver.resolve_many(
+                candidates, limit=budget, should_stop=self.cancelled
+            )
         self._raise_if_cancelled()
 
-        self.counters.profiles_fetched = sum(1 for r in resolved if r.fetched)
-        self.counters.profiles_resolved = sum(1 for r in resolved if r.resolved)
-        self.counters.profiles_failed = sum(1 for r in resolved if not r.fetched)
-        self._pages_already_fetched += self.counters.profiles_fetched
+        fetched = sum(1 for r in resolved if r.fetched)
+        self.counters.profiles_fetched += fetched
+        self.counters.profiles_resolved += sum(1 for r in resolved if r.resolved)
+        self.counters.profiles_failed += sum(1 for r in resolved if not r.fetched)
+        self._pages_already_fetched += fetched
 
         if len(candidates) > budget:
             self.counters.notes.append(
                 f"{len(candidates) - budget} directory profile(s) were left unopened by the "
                 f"{budget}-profile budget for this run."
             )
-        if self.counters.profiles_fetched and not self.counters.profiles_resolved:
+        resolved_here = sum(1 for r in resolved if r.resolved)
+        if fetched and not resolved_here:
             self.counters.notes.append(
-                f"{self.counters.profiles_fetched} profile page(s) were read but published no "
+                f"{fetched} profile page(s) on {source.url} were read but published no "
                 "external company website, so no domain could be crawled from them."
             )
 
@@ -414,8 +568,8 @@ class ExtractionPipeline:
             exclude_domains={source_domain, *existing},
             limit=remaining,
         )
-        self.counters.businesses_discovered = len(candidates)
-        self.counters.unique_companies = len({b.domain for b in merged if b.domain})
+        self.counters.businesses_discovered += len(candidates)
+        self.counters.unique_companies += len({b.domain for b in merged if b.domain})
 
         # Contacts printed on the profile pages themselves.
         leads: list[NormalizedLead] = []
@@ -446,6 +600,7 @@ class ExtractionPipeline:
             keep_role_emails=self.settings.keep_role_emails,
             intent_city=intent.city,
             intent_state=intent.state,
+            intent_country=getattr(intent, "country", ""),
         )
         out: list[NormalizedLead] = []
         for lead in built:
@@ -527,12 +682,16 @@ class ExtractionPipeline:
                 },
             )
 
-        outcome = await engine.discover(
-            structured,
-            target_businesses=self.settings.discovery_target_businesses,
-            on_progress=on_progress,
-            should_stop=self.cancelled,
-        )
+        # Listing pages are charged to the directory budget. Capping this
+        # stage is the point: before it had one, it spent the whole run's
+        # browser allowance and left profile resolution nothing to work with.
+        with browser_lane(BrowserLane.DIRECTORY):
+            outcome = await engine.discover(
+                structured,
+                target_businesses=self.settings.discovery_target_businesses,
+                on_progress=on_progress,
+                should_stop=self.cancelled,
+            )
         self._raise_if_cancelled()
 
         self.counters.queries_generated = outcome.stats.queries_generated
@@ -648,6 +807,7 @@ class ExtractionPipeline:
                 keep_role_emails=self.settings.keep_role_emails,
                 intent_city=structured.city,
                 intent_state=structured.state,
+                intent_country=getattr(structured, "country", ""),
             )
             for lead in built:
                 email_domain = registrable_domain(lead.email.split("@")[-1])
@@ -725,24 +885,30 @@ class ExtractionPipeline:
             await self._set_status(
                 JobStatus.RUNNING, JobStage.CRAWLING, 26, f"Crawling {len(targets)} company websites..."
             )
-            await crawl_domains(
-                fetcher,
-                targets,
-                self.settings,
-                intent=intent,
-                max_pages_per_domain=self.settings.max_pages_per_domain,
-                total_page_budget=self.settings.max_total_pages,
-                on_domain_done=on_domain_done,
-                should_stop=self.cancelled,
-                progress=progress,
-            )
+            with browser_lane(BrowserLane.COMPANY):
+                await crawl_domains(
+                    fetcher,
+                    targets,
+                    self.settings,
+                    intent=intent,
+                    max_pages_per_domain=self.settings.max_pages_per_domain,
+                    total_page_budget=self.settings.max_total_pages,
+                    on_domain_done=on_domain_done,
+                    should_stop=self.cancelled,
+                    progress=progress,
+                )
 
         self.counters.domains_crawled = progress.domains_crawled
         self.counters.domains_failed = progress.domains_failed
         self.counters.domains_blocked = progress.domains_blocked
         self.counters.pages_crawled = progress.pages_crawled + self._pages_already_fetched
         self.counters.pages_failed = progress.pages_failed
-        self.counters.failure_breakdown = dict(progress.failures)
+        # Merged, not replaced: a pasted page that could not be read was
+        # already counted here before the crawl stage began.
+        for code, count in progress.failures.items():
+            self.counters.failure_breakdown[code] = (
+                self.counters.failure_breakdown.get(code, 0) + count
+            )
         self.counters.emails_found = len(collected)
         self.counters.role_emails = sum(
             1 for lead in collected if lead.email_type == EmailType.ROLE.value
@@ -774,6 +940,8 @@ class ExtractionPipeline:
         )
         await asyncio.to_thread(self._store_leads, kept)
 
+        # Must precede the finalize: _finish_completed writes the row.
+        self._record_browser_spend(fetcher)
         await self._finish_completed()
 
     # -- lead construction --------------------------------------------------
@@ -815,6 +983,7 @@ class ExtractionPipeline:
             keep_role_emails=self.settings.keep_role_emails,
             intent_city=intent.city,
             intent_state=intent.state,
+            intent_country=getattr(intent, "country", ""),
         ):
             email_domain = registrable_domain(lead.email.split("@")[-1])
             source_domain = registrable_domain(source.final_url)
@@ -862,6 +1031,7 @@ class ExtractionPipeline:
                 keep_role_emails=self.settings.keep_role_emails,
                 intent_city=intent.city,
                 intent_state=intent.state,
+                intent_country=getattr(intent, "country", ""),
             )
             for lead in built:
                 self._stamp_provenance(
@@ -983,7 +1153,9 @@ class ExtractionPipeline:
                         )
                     )
                 job = session.get(LeadJob, pk)
-                if job is not None:
+                if job is not None and not job.source_domain:
+                    # First page wins. Later pages in a multi-URL run have
+                    # their own domains; the job keeps the one it started from.
                     job.source_domain = registrable_domain(source.final_url)
 
         await asyncio.to_thread(write)
@@ -1090,6 +1262,10 @@ class ExtractionPipeline:
                         city=lead.city[:120],
                         state=lead.state[:120],
                         country=lead.country[:120],
+                        search_city=lead.search_city[:120],
+                        search_state=lead.search_state[:120],
+                        search_country=lead.search_country[:120],
+                        area_match=lead.area_match[:16],
                         postal_code=lead.postal_code[:32],
                         industry=lead.industry[:120],
                         business_category=lead.business_category[:120],

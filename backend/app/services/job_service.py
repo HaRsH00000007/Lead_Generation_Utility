@@ -91,14 +91,19 @@ def create_job(session: Session, request: JobCreateRequest, parsed: ParsedSource
 
     ``parsed`` has already decided what the input is. For a search query there
     is no source URL at all, and for a search-engine URL the URL is stored only
-    as a record - neither will ever be fetched.
+    as a record - neither will ever be fetched. A direct-URL run may carry
+    several pages; ``source_url`` keeps the first so every existing reader
+    still works, and ``source_urls`` holds the whole list.
     """
     from ..scraper.validators import registrable_domain
 
-    source_url = parsed.url if parsed.kind is InputKind.DIRECT_WEBPAGE else ""
+    is_direct = parsed.kind is InputKind.DIRECT_WEBPAGE
+    source_urls = parsed.source_urls if is_direct else []
+    source_url = source_urls[0] if source_urls else ""
     job = LeadJob(
         job_id=str(uuid.uuid4()),
         source_url=source_url or parsed.url or request.user_input,
+        source_urls=list(source_urls),
         source_domain=registrable_domain(source_url) if source_url else "",
         input_kind=parsed.kind.value,
         input_value=request.user_input,
@@ -121,7 +126,10 @@ def create_job(session: Session, request: JobCreateRequest, parsed: ParsedSource
             "label": request.label or "",
         },
         failure_breakdown={},
-        notes=[],
+        notes=[
+            f"Not crawled - {entry.get('url', '')}: {entry.get('reason', '')}"
+            for entry in parsed.skipped
+        ],
     )
     session.add(job)
     session.flush()

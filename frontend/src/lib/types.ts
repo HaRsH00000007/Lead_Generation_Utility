@@ -68,6 +68,8 @@ export interface SkippedSource {
 export interface Job {
   job_id: string
   source_url: string
+  /** Every page a direct-URL run was given; one entry when a single URL was. */
+  source_urls: string[]
   source_domain: string
   source_type: string
   input_kind: InputKind
@@ -203,7 +205,14 @@ export interface InputAnalysis {
   planned_sources: SourcePlanEntry[]
   skipped_sources: SkippedSource[]
   entry_urls: string[]
+  /** Every URL a direct-URL run would crawl, in the order they were pasted. */
+  urls: string[]
+  /** The first page, kept for callers that only ever handled one. */
   page: PageAnalysis | null
+  /** One entry per URL, preflighted together. */
+  pages: PageAnalysis[]
+  /** Pasted entries that will not be crawled, and why. */
+  skipped_urls: SkippedSource[]
 }
 
 export interface PageAnalysis {

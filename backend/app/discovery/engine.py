@@ -21,6 +21,8 @@ from ..config import Settings, settings as default_settings
 from ..scraper.fetcher import Fetcher
 from ..scraper.validators import registrable_domain
 from ..scrapers import build_scraper
+from ..crawler.config import BrowserLane
+from ..scraper.fetcher import browser_lane
 from ..scrapers.profile_resolver import ProfileResolver
 from .models import (
     BusinessCandidate,
@@ -289,15 +291,25 @@ class DiscoveryEngine:
         )
 
         resolver = ProfileResolver(self.fetcher, config=self.config, intent=intent)
-        resolved = await resolver.resolve_many(
-            eligible, limit=budget, should_stop=should_stop
-        )
+        # Discovery owns this stage too, so it has to switch lanes explicitly:
+        # the caller wrapped the whole discover() call as directory work, and
+        # profile pages billed to the listing budget is precisely the failure
+        # the per-stage budgets exist to prevent.
+        with browser_lane(BrowserLane.PROFILE):
+            resolved = await resolver.resolve_many(
+                eligible, limit=budget, should_stop=should_stop
+            )
 
         if outcome is not None:
             outcome.stats.profiles_discovered = len(eligible)
             outcome.stats.profiles_fetched = sum(1 for r in resolved if r.fetched)
             outcome.stats.profiles_resolved = sum(1 for r in resolved if r.resolved)
-            outcome.stats.profiles_failed = sum(1 for r in resolved if not r.fetched)
+            # A profile answered from the cache was neither fetched nor failed.
+            # Counting cache hits as failures made a fully successful rerun
+            # read as "737 profiles failed".
+            outcome.stats.profiles_failed = sum(
+                1 for r in resolved if not r.fetched and not r.from_cache
+            )
             for entry in resolved:
                 if entry.resolved and entry.extraction is not None:
                     outcome.profile_extractions.append(

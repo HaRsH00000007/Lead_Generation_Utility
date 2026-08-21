@@ -83,7 +83,14 @@ export function RunStatus({ job, stats, onCancel }: Props) {
             </>
           ) : (
             <>
-              <span>Source: <b style={{ fontFamily: 'var(--mono)' }}>{job.source_url}</b></span>
+              {(job.source_urls?.length ?? 0) > 1 ? (
+                <span title={job.source_urls.join('\n')}>
+                  Sources: <b>{job.source_urls.length} pages</b>
+                  <span className="cell-muted"> — {job.source_urls[0]} +{job.source_urls.length - 1} more</span>
+                </span>
+              ) : (
+                <span>Source: <b style={{ fontFamily: 'var(--mono)' }}>{job.source_url}</b></span>
+              )}
               <span>Type: <b>{job.source_type.replace(/_/g, ' ')}</b></span>
             </>
           )}

@@ -17,10 +17,12 @@ Design notes
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import ssl
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
@@ -29,9 +31,32 @@ import httpx
 
 from ..config import Settings, settings as default_settings
 from ..constants import FetchStatus
+from ..crawler.config import BrowserLane
 from .validators import UrlValidationError, validate_url
 
 logger = logging.getLogger(__name__)
+
+# The stage currently asking for pages. A ContextVar rather than an attribute
+# on the Fetcher because stages run concurrently inside one Fetcher: a plain
+# attribute set by profile resolution would leak into a company crawl running
+# beside it. Tasks spawned inside a stage inherit the value automatically.
+_BROWSER_LANE: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "browser_lane", default=BrowserLane.DEFAULT.value
+)
+
+
+@contextmanager
+def browser_lane(lane: BrowserLane):
+    """Charge browser pages fetched in this block to ``lane``'s budget."""
+    token = _BROWSER_LANE.set(lane.value if isinstance(lane, BrowserLane) else str(lane))
+    try:
+        yield
+    finally:
+        _BROWSER_LANE.reset(token)
+
+
+def current_browser_lane() -> str:
+    return _BROWSER_LANE.get()
 
 HTML_CONTENT_TYPES = ("text/html", "application/xhtml+xml", "text/plain", "application/xml", "text/xml")
 
@@ -187,6 +212,9 @@ class Fetcher:
         self._browser_lock = asyncio.Lock()
         self._allow_escalation = allow_escalation
         self._browser_pages = 0
+        #: Browser pages spent per stage, so one stage cannot quietly consume
+        #: another's allowance and so a run can report where the budget went.
+        self._browser_pages_by_lane: Counter[str] = Counter()
 
     # -- lifecycle ---------------------------------------------------------
     async def __aenter__(self) -> "Fetcher":
@@ -343,18 +371,24 @@ class Fetcher:
         if engine is None:
             return
 
+        lane = current_browser_lane()
         allowed: list[int] = []
         for index in pending:
-            if not self._browser_budget_left(len(allowed)):
+            if not self._browser_budget_left(len(allowed), lane=lane):
                 break
             allowed.append(index)
         if not allowed:
             return
+        if len(allowed) < len(pending):
+            logger.info(
+                "fetch.escalation_budget_spent lane=%s rendered=%d skipped=%d",
+                lane, len(allowed), len(pending) - len(allowed),
+            )
 
         from ..crawler.base import CrawlOptions, PageStatus
 
         batch_urls = [targets[i] for i in allowed]
-        self._browser_pages += len(batch_urls)
+        self._claim_browser_pages(len(batch_urls), lane)
         pages = await engine.crawl_many(batch_urls, CrawlOptions())
         by_url = {}
         for page in pages:
@@ -433,8 +467,22 @@ class Fetcher:
             self._browser_built = True
         return self._browser
 
-    def _browser_budget_left(self, already_claimed: int = 0) -> bool:
-        return (self._browser_pages + already_claimed) < self.crawl_config.max_browser_pages_per_run
+    def _browser_budget_left(self, already_claimed: int = 0, lane: str | None = None) -> bool:
+        """Is there budget for one more browser page in this stage?
+
+        Both limits apply: the stage's own allowance and the run-wide ceiling.
+        Whichever runs out first stops the escalation, and the page is returned
+        with its honest HTTP status rather than being retried forever.
+        """
+        if (self._browser_pages + already_claimed) >= self.crawl_config.max_browser_pages_per_run:
+            return False
+        lane = lane or current_browser_lane()
+        spent = self._browser_pages_by_lane.get(lane, 0) + already_claimed
+        return spent < self.crawl_config.browser_pages_for(lane)
+
+    def _claim_browser_pages(self, count: int, lane: str) -> None:
+        self._browser_pages += count
+        self._browser_pages_by_lane[lane] += count
 
     async def _escalate(
         self, url: str, target: str, http_result: FetchResult, started: float
@@ -445,11 +493,24 @@ class Fetcher:
         that fails both ways is still reported with its original, honest
         status rather than a vaguer engine error.
         """
-        if not self._allow_escalation or not self._browser_budget_left():
+        lane = current_browser_lane()
+        if not self._allow_escalation or not self._browser_budget_left(lane=lane):
+            if self._allow_escalation:
+                logger.debug(
+                    "fetch.escalation_budget_spent lane=%s url=%s status=%s",
+                    lane, target, http_result.status.value,
+                )
             return http_result
 
         rendered = await self._fetch_via_browser(url, target, started)
         if not rendered.ok:
+            # The browser could not read it either. Worth saying so: silence
+            # here is indistinguishable from "we never tried", which is what
+            # made the profile-resolution bottleneck so hard to see.
+            logger.info(
+                "fetch.escalation_failed lane=%s url=%s http=%s browser=%s",
+                lane, target, http_result.status.value, rendered.status.value,
+            )
             return http_result
 
         # Keep the rendered page only when it actually carries more readable
@@ -485,7 +546,7 @@ class Fetcher:
 
         from ..crawler.base import CrawlOptions
 
-        self._browser_pages += 1
+        self._claim_browser_pages(1, current_browser_lane())
         page = await engine.crawl(target, CrawlOptions())
         return self._page_to_fetch_result(url, target, page, started)
 
@@ -519,6 +580,11 @@ class Fetcher:
     def browser_pages(self) -> int:
         """How many pages this run rendered in a browser."""
         return self._browser_pages
+
+    @property
+    def browser_pages_by_lane(self) -> dict[str, int]:
+        """Browser pages rendered per stage: where the budget actually went."""
+        return dict(self._browser_pages_by_lane)
 
     async def fetch_many(self, urls: list[str], *, check_robots: bool | None = None) -> list[FetchResult]:
         tasks = [self.fetch(u, check_robots=check_robots) for u in urls]

@@ -35,6 +35,25 @@ class CrawlEngine(str, Enum):
     AUTO = "auto"
 
 
+class BrowserLane(str, Enum):
+    """Which stage of a run is asking for a browser page.
+
+    Budgets are held per lane so one stage cannot spend another's allowance.
+    ``DEFAULT`` is what a caller outside the pipeline gets - a direct
+    ``Fetcher.fetch`` in a test, for instance - and is bounded only by the
+    run-wide ceiling.
+    """
+
+    #: Directory listing/search pages: the source scan.
+    DIRECTORY = "directory"
+    #: Directory profile pages, where company websites are actually published.
+    PROFILE = "profile"
+    #: The company's own website.
+    COMPANY = "company"
+    #: Anything else.
+    DEFAULT = "default"
+
+
 class WaitUntil(str, Enum):
     """Playwright load state to wait for before reading the DOM."""
 
@@ -67,9 +86,21 @@ class CrawlConfig(BaseSettings):
     escalate_to_browser: bool = True
     #: Fetch statuses worth retrying in a browser. A 404 is still a 404.
     escalate_on: tuple[str, ...] = ("JS_REQUIRED", "BLOCKED", "HTTP_403")
-    #: Hard ceiling on browser escalations per run, so one JS-heavy source
-    #: cannot consume the whole time budget.
-    max_browser_pages_per_run: int = 150
+    #: Hard ceiling on browser escalations per run, across every stage. The
+    #: per-stage budgets below are what actually shape a run; this is the
+    #: backstop that keeps a pathological run bounded.
+    max_browser_pages_per_run: int = 1000
+    #: Per-stage browser budgets. Measured problem they solve: a single global
+    #: ceiling was spent by directory listing pages before profile resolution
+    #: began, so 2,524 discovered profiles yielded 65 fetches and 47 company
+    #: domains. Giving each stage its own allowance means listing pages cannot
+    #: starve the stage that actually produces company websites.
+    #:
+    #: Env: CRAWLER_DIRECTORY_BROWSER_PAGES, CRAWLER_PROFILE_BROWSER_PAGES,
+    #:      CRAWLER_COMPANY_BROWSER_PAGES
+    directory_browser_pages: int = Field(120, ge=0)
+    profile_browser_pages: int = Field(700, ge=0)
+    company_browser_pages: int = Field(180, ge=0)
     #: A page can return HTTP 200 and still be useless: client-rendered sites
     #: ship their content inside <script> and leave almost no visible text.
     #: Measured on quotes.toscrape.com/js: 74 characters over HTTP, 1,495 once
@@ -173,6 +204,15 @@ class CrawlConfig(BaseSettings):
     def browser_only(self) -> bool:
         return self.engine is CrawlEngine.CRAWL4AI
 
+    def browser_pages_for(self, lane: "BrowserLane | str") -> int:
+        """The browser-page budget for one stage of the run."""
+        value = lane.value if isinstance(lane, BrowserLane) else str(lane)
+        return {
+            BrowserLane.DIRECTORY.value: self.directory_browser_pages,
+            BrowserLane.PROFILE.value: self.profile_browser_pages,
+            BrowserLane.COMPANY.value: self.company_browser_pages,
+        }.get(value, self.max_browser_pages_per_run)
+
     def should_escalate(self, status: str) -> bool:
         """Is this HTTP failure worth a second attempt in a browser?"""
         if not self._escalation_enabled:
@@ -214,6 +254,9 @@ class CrawlConfig(BaseSettings):
             "max_pages_per_domain": self.max_pages_per_domain,
             "escalate_to_browser": self.escalate_to_browser,
             "max_browser_pages_per_run": self.max_browser_pages_per_run,
+            "directory_browser_pages": self.directory_browser_pages,
+            "profile_browser_pages": self.profile_browser_pages,
+            "company_browser_pages": self.company_browser_pages,
         }
 
 

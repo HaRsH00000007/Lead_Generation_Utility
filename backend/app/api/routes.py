@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -58,6 +59,7 @@ def _to_job_response(job: LeadJob) -> JobResponse:
     return JobResponse(
         job_id=job.job_id,
         source_url=job.source_url,
+        source_urls=job.source_url_list,
         source_domain=job.source_domain or "",
         source_type=job.source_type,
         input_kind=job.input_kind or InputKind.DIRECT_WEBPAGE.value,
@@ -152,12 +154,46 @@ async def analyze(request: AnalyzeUrlRequest) -> InputAnalysisResponse:
     if parsed.needs_discovery:
         return _plan_response(base, parsed)
 
-    base.page = await _analyze_webpage(parsed.url)
+    base.urls = parsed.source_urls
+    base.skipped_urls = [
+        SkippedSource(name=entry.get("url", ""), reason=entry.get("reason", ""),
+                      detail=entry.get("reason", ""))
+        for entry in parsed.skipped
+    ]
+
+    # Each page is independent, so preflight them together rather than in
+    # series - ten URLs should cost one page's wait, not ten.
+    base.pages = list(await asyncio.gather(*(_analyze_webpage(u) for u in parsed.source_urls)))
     base.fetched = True
-    base.status = "Public webpage" if base.page.reachable else "Could not read the page"
-    base.message = base.page.message
-    base.warning = base.page.warning
-    base.search_intent = base.page.search_intent or base.search_intent
+    base.page = base.pages[0] if base.pages else None
+
+    reachable = [page for page in base.pages if page.reachable]
+    if len(base.pages) > 1:
+        base.status = (
+            f"{len(reachable)} of {len(base.pages)} pages readable"
+            if reachable else "None of these pages could be read"
+        )
+        base.message = "; ".join(
+            f"{page.url} - {page.message}" for page in base.pages if not page.reachable
+        ) or f"{sum(p.candidate_domains for p in reachable)} company domains visible across these pages."
+        unreadable = len(base.pages) - len(reachable)
+        base.warning = (
+            f"{unreadable} of these pages could not be read and will be skipped."
+            if unreadable else ""
+        )
+    elif base.page is not None:
+        base.status = "Public webpage" if base.page.reachable else "Could not read the page"
+        base.message = base.page.message
+        base.warning = base.page.warning
+
+    if base.skipped_urls:
+        skipped_note = f"{len(base.skipped_urls)} pasted entr" + (
+            "y was" if len(base.skipped_urls) == 1 else "ies were"
+        ) + " ignored."
+        base.warning = f"{base.warning} {skipped_note}".strip()
+
+    first_intent = next((page.search_intent for page in reachable if page.search_intent), None)
+    base.search_intent = first_intent or base.search_intent
     return base
 
 
@@ -287,10 +323,14 @@ async def create_job(request: JobCreateRequest, session: Session = Depends(get_s
         raise HTTPException(status_code=400, detail=parsed.error or "That input cannot be processed.")
 
     if parsed.kind is InputKind.DIRECT_WEBPAGE:
-        try:
-            validate_url(parsed.url, allow_private=settings.allow_private_networks)
-        except UrlValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Every URL is checked, not just the first: a list is only safe if all
+        # of it is.
+        for url in parsed.source_urls:
+            try:
+                validate_url(url, allow_private=settings.allow_private_networks)
+            except UrlValidationError as exc:
+                detail = f"{url}: {exc}" if parsed.is_multi_source else str(exc)
+                raise HTTPException(status_code=400, detail=detail) from exc
 
     job = job_service.create_job(session, request, parsed)
     session.commit()

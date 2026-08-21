@@ -136,6 +136,7 @@ class ResolvedProfile:
     website_reasons: list[str] = field(default_factory=list)
     resolved: bool = False        # did we get an external website out of it?
     fetched: bool = False         # did the page load at all?
+    from_cache: bool = False      # answered from a previous run, not fetched now
     error: str = ""
     resolved_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -347,6 +348,12 @@ class ProfileResolver:
                         phone=row.phone,
                         city=row.city,
                         country=row.country,
+                        # Without this the cached domain is silently dropped:
+                        # apply_to_candidate only copies a website across when
+                        # the profile is marked resolved, so a second run over
+                        # the same directory produced zero company domains.
+                        resolved=bool(row.company_domain),
+                        from_cache=True,
                     )
                     apply_to_candidate(candidate, cached)
                     results.append(cached)

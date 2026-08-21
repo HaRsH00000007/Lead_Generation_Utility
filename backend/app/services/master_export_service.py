@@ -58,6 +58,10 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("City", "city"),
     ("State/Province", "state"),
     ("Country", "country"),
+    # The search side, kept beside the company's own location rather than
+    # written over it, so a marketer can see when the two disagree.
+    ("Searched City", "search_city"),
+    ("Area Match", "_area_match"),
     ("Industry", "industry"),
     ("Vertical", "_vertical"),
     ("Source", "_source"),
@@ -96,7 +100,17 @@ class ExportResult:
 # ---------------------------------------------------------------------------
 
 def _location(lead: Lead) -> str:
+    """The company's own location. Blank when it published none.
+
+    Deliberately not backfilled from the search query: a blank cell is honest,
+    and "New York City, GB" - which this column used to produce - is not.
+    """
     return ", ".join(p for p in (lead.city, lead.state, lead.country) if p)
+
+
+def _area_match(lead: Lead) -> str:
+    """IN_AREA / OUT_OF_AREA / UNKNOWN against the searched location."""
+    return getattr(lead, "area_match", "") or "UNKNOWN"
 
 
 def _email_status(lead: Lead) -> str:
@@ -129,6 +143,7 @@ def _vertical(lead: Lead, job: LeadJob | None) -> str:
 def _derive(lead: Lead, job: LeadJob | None) -> dict:
     values = {
         "_location": _location(lead),
+        "_area_match": _area_match(lead),
         "_vertical": _vertical(lead, job),
         "_source": lead.source_domain or registrable_domain(lead.source_url or ""),
         "_contact_url": lead.profile_page_url or lead.contact_page_url or "",

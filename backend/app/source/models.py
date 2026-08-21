@@ -45,10 +45,28 @@ class ParsedSource:
     query: str = ""
     intent: StructuredIntent = field(default_factory=StructuredIntent)
     error: str = ""
+    #: Every page to crawl, in the order the user listed them. Empty for a
+    #: single-URL input, where ``url`` is the whole answer; ``source_urls``
+    #: hides that difference from callers.
+    urls: list[str] = field(default_factory=list)
+    #: Entries the user pasted that will not be crawled: ``{"url", "reason"}``.
+    #: Kept rather than dropped so the run can say what it ignored.
+    skipped: list[dict] = field(default_factory=list)
 
     @property
     def is_search_url(self) -> bool:
         return self.kind is InputKind.SEARCH_URL
+
+    @property
+    def source_urls(self) -> list[str]:
+        """The pages this run will fetch. One entry for a single-URL input."""
+        if self.urls:
+            return list(self.urls)
+        return [self.url] if self.url else []
+
+    @property
+    def is_multi_source(self) -> bool:
+        return len(self.urls) > 1
 
     @property
     def needs_discovery(self) -> bool:
@@ -62,7 +80,8 @@ class ParsedSource:
         if self.kind is InputKind.SEARCH_QUERY:
             return "Search Query"
         if self.kind is InputKind.DIRECT_WEBPAGE:
-            return "Public Webpage"
+            count = len(self.urls)
+            return f"{count} Public Webpages" if count > 1 else "Public Webpage"
         return "Invalid input"
 
     def as_dict(self) -> dict:
@@ -76,4 +95,6 @@ class ParsedSource:
             "search_intent": self.intent.as_dict(),
             "needs_discovery": self.needs_discovery,
             "error": self.error,
+            "urls": self.source_urls,
+            "skipped_urls": list(self.skipped),
         }
