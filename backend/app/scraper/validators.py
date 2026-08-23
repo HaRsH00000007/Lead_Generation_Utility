@@ -76,6 +76,20 @@ ASSET_LIKE_RE = re.compile(
 #: digits/x/separators throughout, so "2xtechnology.com" is untouched.
 DENSITY_LABEL_RE = re.compile(r"^\d+(?:x|px)(?:[-_][0-9]+(?:x[0-9]+)?)*$", re.I)
 
+#: The same marker followed by a cache-busting hash, which the pure-digits rule
+#: above cannot match: "2x-1-rihhl73floifwpb4jcn9v". A hostname does not begin
+#: with a pixel density, so requiring the separator keeps this off real domains.
+DENSITY_PREFIX_RE = re.compile(r"^\d+(?:x|px)[-_]", re.I)
+
+#: Image extensions that identify a filename wherever they appear in the
+#: "domain": "group-574@2x-1-abc.png.bv" ends in a real ccTLD, but the label
+#: before it is still .png. Images only - "js" and "json" are plausible
+#: subdomain names, "png" and "webp" are not.
+IMAGE_EXTENSIONS = frozenset({
+    "png", "jpg", "jpeg", "jpe", "gif", "webp", "svg", "svgz", "avif", "ico",
+    "bmp", "tif", "tiff", "heic", "heif",
+})
+
 
 class UrlValidationError(ValueError):
     """Raised when a user-supplied URL cannot be accepted."""
@@ -296,7 +310,12 @@ def is_valid_email(email: str) -> bool:
         return False
     # ...and its first label is the density/size marker the plugin inserted:
     # "logos-all@2x-1.png" -> domain "2x-1.png" -> first label "2x-1".
-    if DENSITY_LABEL_RE.match(domain.split(".", 1)[0]):
+    first_label = domain.split(".", 1)[0]
+    if DENSITY_LABEL_RE.match(first_label) or DENSITY_PREFIX_RE.match(first_label):
+        return False
+    # An image extension anywhere in the domain means a filename, even when a
+    # real ccTLD follows it: "...-abc.png.bv".
+    if any(label.lower() in IMAGE_EXTENSIONS for label in domain.split(".")):
         return False
     # A local part that is itself a filename ("hero.png@2x-1.jpg").
     if local.rsplit(".", 1)[-1].lower() in ASSET_EXTENSIONS and "." in local:

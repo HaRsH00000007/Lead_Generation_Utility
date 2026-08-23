@@ -174,6 +174,11 @@ class TestAssetFilenamesAreNotEmails:
         "group-570@2x-2-pifrfv3tpoplglj3p5yka20hwpgl933vsnqgtwjti0.png",
         "group-571@2x-1-rihhl73floifwpb4jcn9v.png",
         "nimbl_illustration_type@2x-1024x1024.webp",
+        # A cache-busted variant whose filename extension is not the last
+        # label: ".bv" is a real ccTLD, so the tail-only rule missed these.
+        "group-574@2x-1-rihhl65lu71phl4spu071ph4xsnzidokej2ldkkhce.png.bv",
+        "group-571@2x-1-rihhl73floifwpb4jcn9v26oayir50upl91iew5atg.png.bv",
+        "group-570@2x-2-rihhl65lics0vlt8w9m56hgok93zbe8xwzim2ai2oe.png.bv",
     ]
 
     @pytest.mark.parametrize("email", MEASURED_FALSE_POSITIVES)
@@ -219,6 +224,10 @@ class TestAssetFilenamesAreNotEmails:
             "png@designstudio.com",
             "webp.support@imagelab.co.uk",
             "svg@svgator.com",
+            # "js" and "json" are plausible subdomain labels; only image
+            # extensions are treated as filename evidence mid-domain.
+            "hello@js.example.com",
+            "ops@json.example.org",
         ],
     )
     def test_legitimate_lookalikes_are_kept(self, email):

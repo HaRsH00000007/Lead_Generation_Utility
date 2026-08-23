@@ -92,8 +92,12 @@ cd ../backend && python -m uvicorn app.main:app --port 8000
 ### Tests
 
 ```bash
-python -m pytest            # from the project root; 261 tests, no network access
+python -m pytest            # from the project root; 709 tests, no network access
 ```
+
+Every measured defect in this README is pinned by a regression test: the
+asset-filename false positives, the per-stage browser budgets, the geography
+fields, the profile-cache hit path, and multi-URL input routing.
 
 ---
 
@@ -280,6 +284,24 @@ Contacts printed on a profile page are kept too, but only addresses on the
 contact on every firm's page; attributing that to each firm would manufacture
 dozens of wrong leads.
 
+### The profile cache
+
+A profile that has already been resolved is answered from `profile_cache`
+instead of being fetched again. Directories cap how much one session may read,
+so spending that budget on work already done is the difference between reaching
+the tail of a directory and looping over its first pages forever.
+
+Only settled answers are cached as final: `RESOLVED` (a company website was
+found) and `NO_WEBSITE` (the profile opened and published none). `BLOCKED` and
+`FAILED` are offered back for retry, because a later run has a fresh budget.
+
+A cache hit must be marked resolved, or it is silently discarded downstream —
+`apply_to_candidate` only copies a website onto a candidate for a resolved
+profile. That bug made every rerun over a known directory read back hundreds of
+cached domains and queue **zero** of them, and it is covered by regression tests
+now. Cache hits are also excluded from the "profiles failed" counter, where they
+used to be reported as failures.
+
 ### Pagination
 
 Listing pages are followed past page 1 — `?page=2`, `/page/2`, `rel="next"`,
@@ -401,7 +423,38 @@ CRAWLER_MAX_SESSIONS=8
 CRAWLER_STREAM_RESULTS=true
 CRAWLER_BATCH_SIZE=1                   # HTTP round size
 CRAWLER_BROWSER_BATCH_SIZE=4           # round size once a domain needs rendering
+
+# Per-stage browser budgets. See "Browser budgets are per stage" below.
+CRAWLER_DIRECTORY_BROWSER_PAGES=120    # directory listing/search pages
+CRAWLER_PROFILE_BROWSER_PAGES=700      # directory profile pages
+CRAWLER_COMPANY_BROWSER_PAGES=180      # the companies' own sites
+CRAWLER_MAX_BROWSER_PAGES_PER_RUN=1000 # run-wide backstop across all three
 ```
+
+### Browser budgets are per stage
+
+Browser pages are the expensive resource, so each stage of a run gets its own
+allowance rather than drawing on one shared pool.
+
+This is not a tuning preference; it was a measured bug. With a single global
+ceiling of 150, directory listing pages spent the entire budget before profile
+resolution began, and profile pages — the stage that actually yields company
+websites — fell back to plain HTTP and collected 403s:
+
+```
+2,512 unique companies -> 2,524 profiles discovered -> 65 fetched -> 47 domains
+```
+
+97.4% of discovered companies never became a crawlable domain. With the budgets
+split, the same query resolves 723 profiles and queues 150-300 domains.
+
+Budgets are enforced per stage *and* against the run-wide ceiling, whichever
+runs out first. A stage that exhausts its allowance logs
+`fetch.escalation_budget_spent` and the page keeps its honest HTTP status; a
+blocked source is recorded and skipped, never bypassed.
+
+`discovery_report.browser_pages` on each job records where the budget actually
+went, per stage.
 
 Batch crawling goes through Crawl4AI's `arun_many()` with a
 `MemoryAdaptiveDispatcher`, which reduces concurrency under memory pressure
@@ -516,6 +569,23 @@ Emails are read from every surface a public address can occupy:
 The `inferred_email` field exists and is clearly flagged, and it stays disabled
 unless `ENABLE_INFERRED_EMAILS=true`.
 
+**Asset filenames are not emails.** Responsive-image plugins produce strings
+that satisfy every syntactic rule for an address:
+
+```
+logos-all@2x-1.png                 asset-3@300x-1-1024x951.webp
+logos-mobile@2x-300x135.png        group-574@2x-1-<hash>.png.bv
+```
+
+In a benchmark run these were **12-38% of stored leads**. Three independent
+rules reject them, so a new variant has to defeat all three: an asset extension
+anywhere in the domain, a first label that is a pixel-density marker
+(`2x-1`, `300x-1-1024x951`, or a density prefix followed by a cache-busting
+hash), and a local part that is itself a filename. The rules are deliberately
+narrow — `info@2xtechnology.com`, `png@designstudio.com`, `hello@js.example.com`
+and `svg@svgator.com` all still validate — and every measured false positive is
+pinned by a regression test.
+
 **Name/email association** uses DOM proximity, strongest evidence first:
 
 1. JSON-LD `Person` objects with an email
@@ -574,6 +644,60 @@ The table links straight to the page each address was found on.
 
 ---
 
+## Lead geography
+
+A lead's location is the **company's own published address**, never the search
+query's. The two are kept in separate fields so they can be compared instead of
+one silently standing in for the other:
+
+| Field | Meaning |
+|---|---|
+| `city` / `state` / `country` | what the company published about itself |
+| `search_city` / `search_state` / `search_country` | what was searched for |
+| `area_match` | `IN_AREA` / `OUT_OF_AREA` / `UNKNOWN` |
+
+Backfilling the searched city into the company's city produced rows reading
+`New York City, GB` for a firm in Harrow, and made a run look locally relevant
+when it was not. A blank cell is honest; that was not.
+
+`classify_area()` is generous about what counts as a match — a firm in Brooklyn
+answers a New York City search, a city implies its state (NYC → NY), and a
+state match is enough when the city does not line up. It is strict about one
+thing: **`UNKNOWN` means the company published no location we could read**, not
+that it is out of area. A lead is never dropped or flagged out-of-area on
+silence alone, and no location is ever invented.
+
+Exports carry `Searched City`, `Area Match` and the geo-verification columns
+beside the company's own `Location`, so filtering to a region is the reader's
+decision rather than a hidden one.
+
+Worth knowing: on the bundled accounting sources, most results are genuinely
+out of area — those directories are global. The columns make that visible; they
+do not fix it. Narrowing geography means adding regional sources.
+
+---
+
+## Exports
+
+| File | Contents |
+|---|---|
+| `exports/<Vertical>_<Place>_<date>.csv` | one run's leads |
+| `exports/master_leads.csv` | every unique lead across all runs |
+
+Both are written with a UTF-8 BOM so Excel on Windows reads accented names
+correctly, and spreadsheet formula injection is neutralised on write.
+
+Deduplication follows a fixed priority: normalised email, then email + company
+domain, then contact name + company domain. Company name and domain alone are
+deliberately *not* identity keys — two people at one firm must survive as two
+leads, which is the entire point of the tool.
+
+`POST /jobs/{id}/export-file` writes the run CSV and merges it into the master;
+`GET /jobs/{id}/download` streams it with `Content-Disposition` and an
+`X-Lead-Count` header. The UI's **Download CSV** button uses the latter.
+
+---
+
 ## Discovery funnel
 
 Every run reports exactly where leads were gained and lost:
@@ -622,8 +746,20 @@ generous, because the goal is maximum legitimate yield per source URL:
 | `MAX_RESPONSE_SIZE` | 3000000 | bytes; larger responses are aborted |
 | `RESPECT_ROBOTS` | true | honour robots.txt |
 | `MIN_LEAD_SCORE` | 20 | leads below this are dropped (and counted) |
+| `MAX_CONCURRENT_JOBS` | 2 | runs executing at once |
+| `JOB_TIMEOUT_SECONDS` | 1800 | a run is stopped past this |
 
 Any of these can be overridden per run from the UI's **Crawl settings**.
+
+Two operational notes learned from large runs:
+
+* **Leads are stored at the end of a run.** A run that is killed or times out
+  mid-crawl persists nothing, so prefer several bounded runs over one enormous
+  one. Runs of ~150-300 domains complete reliably; 500-domain runs have been
+  observed to wedge in the geo-verification stage.
+* **`target_leads` widens discovery**, not just the lead target: it scales
+  `discovery_target_businesses` (x3) and the domain cap. A very large value
+  pushes the geo stage into thousands of companies and slows a run sharply.
 
 ---
 
