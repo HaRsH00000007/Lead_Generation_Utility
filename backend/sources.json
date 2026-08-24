@@ -87,6 +87,193 @@
       "priority": 80,
       "enabled": false,
       "notes": "Measured 2026-08-21: {base}/cpa-firms returns HTTP 404 - the template is wrong and the source yields nothing. Disabled pending a verified listing URL."
+    },
+    {
+      "name": "BKR International Member Firms",
+      "base_url": "https://bkr.com",
+      "source_type": "ASSOCIATION_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting",
+        "finance"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
+      "supports_pagination": false,
+      "supports_location": false,
+      "category_url_template": "{base}/find-a-bkr-firm/",
+      "priority": 92,
+      "enabled": true,
+      "notes": "Verified 2026-08-24: HTTP 200, robots-allowed, one page listing ~128 member firm websites as plain outbound links."
+    },
+    {
+      "name": "Antea Alliance Member Firms",
+      "base_url": "https://antea-int.com",
+      "source_type": "ASSOCIATION_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting",
+        "finance"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
+      "supports_pagination": false,
+      "supports_location": false,
+      "category_url_template": "{base}/find-a-member/",
+      "priority": 90,
+      "enabled": true,
+      "notes": "Verified 2026-08-24: HTTP 200, robots-allowed, ~100 member firm websites as plain outbound links."
+    },
+    {
+      "name": "The Manifest - Accounting",
+      "base_url": "https://themanifest.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting"
+      ],
+      "regions": [
+        "US"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/accounting/firms",
+      "priority": 10,
+      "enabled": false,
+      "notes": "Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, having served ~1,600 businesses per run on 2026-08-21. Bot protection was added in between. Disabled rather than bypassed."
+    },
+    {
+      "name": "The Manifest - Bookkeeping",
+      "base_url": "https://themanifest.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting"
+      ],
+      "regions": [
+        "US"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/accounting/firms",
+      "priority": 10,
+      "enabled": false,
+      "notes": "Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, having served ~1,600 businesses per run on 2026-08-21. Bot protection was added in between. Disabled rather than bypassed."
+    },
+    {
+      "name": "The Manifest - Tax Preparation",
+      "base_url": "https://themanifest.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting"
+      ],
+      "regions": [
+        "US"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/accounting/firms",
+      "priority": 10,
+      "enabled": false,
+      "notes": "Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, having served ~1,600 businesses per run on 2026-08-21. Bot protection was added in between. Disabled rather than bypassed."
+    },
+    {
+      "name": "The Manifest - Forensic Accounting",
+      "base_url": "https://themanifest.com",
+      "source_type": "INDUSTRY_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting"
+      ],
+      "regions": [
+        "US"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/accounting/firms",
+      "priority": 10,
+      "enabled": false,
+      "notes": "Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, having served ~1,600 businesses per run on 2026-08-21. Bot protection was added in between. Disabled rather than bypassed."
+    },
+    {
+      "name": "PrimeGlobal Member Firms",
+      "base_url": "https://www.primeglobal.net",
+      "source_type": "ASSOCIATION_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting",
+        "finance"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/firms",
+      "priority": 94,
+      "enabled": true,
+      "notes": "Verified 2026-08-24: HTTP 200, robots-allowed. 14 pages of ~23 member firms at /firms/pN; each profile publishes the firm's own website (8/8 sampled), which is what the profile resolver needs."
+    },
+    {
+      "name": "Morison Global Member Firms",
+      "base_url": "https://www.morisonglobal.com",
+      "source_type": "ASSOCIATION_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting",
+        "finance"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/find-a-firm/",
+      "priority": 91,
+      "enabled": true,
+      "notes": "Verified 2026-08-24: HTTP 200, robots-allowed. /find-a-firm/page/N paginates ~6 pages of /member/<slug> profiles; 8/8 sampled profiles publish the firm's own website."
+    },
+    {
+      "name": "Alliott Global Alliance Member Firms",
+      "base_url": "https://www.alliottglobal.com",
+      "source_type": "ASSOCIATION_DIRECTORY",
+      "scraper_type": "directory",
+      "categories": [
+        "accounting",
+        "finance"
+      ],
+      "regions": [
+        "US",
+        "GB",
+        "CA",
+        "AU",
+        "IN"
+      ],
+      "supports_pagination": true,
+      "supports_location": false,
+      "category_url_template": "{base}/alliance-law-accounting/",
+      "priority": 89,
+      "enabled": true,
+      "notes": "Verified 2026-08-24: HTTP 200, robots-allowed. The entry page indexes 98 server-rendered /directory-country/<country> listings (US 10 firms, UK 5); each links /directory-search/firms/<slug> profiles. Needs DISCOVERY_MAX_PAGES_PER_SOURCE high enough to walk the country index."
     }
   ],
   "_audit": "Verified 2026-08-21. supports_location is false on every entry here: none exposes a location-scoped listing URL we could build, so geographic relevance is handled by candidate ranking (discovery/geography.py), not by aiming the source at a city. Clutch and CPA Directory are disabled with measured reasons - see notes."

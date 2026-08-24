@@ -39,3 +39,6 @@ desktop.ini
 # Logs & exports
 *.log
 exports/
+
+# Local database backups taken before a bulk harvest
+*.db.bak*

@@ -233,7 +233,13 @@ def registrable_domain(host_or_url: str) -> str:
         return ""
     host = host_or_url.strip().lower()
     if "://" in host:
-        host = urlsplit(host).hostname or ""
+        # A malformed href (an unclosed "[" reads as a bad IPv6 literal) makes
+        # urlsplit raise. A bad link is not a crawl failure, so it degrades to
+        # "no registrable domain" rather than killing the page's extraction.
+        try:
+            host = urlsplit(host).hostname or ""
+        except ValueError:
+            return ""
     else:
         host = host.split("/", 1)[0]
         if "@" in host:
