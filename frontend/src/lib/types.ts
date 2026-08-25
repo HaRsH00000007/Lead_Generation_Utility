@@ -253,3 +253,112 @@ export const EMPTY_FILTERS: LeadFilters = {
   sort_by: 'lead_score',
   sort_dir: 'desc',
 }
+
+// --- admin dashboard --------------------------------------------------------
+
+export interface AdminStats {
+  generated_at: string
+  jobs: {
+    total: number
+    by_status: Record<string, number>
+    active: number
+    runtime_seconds: number
+  }
+  leads: {
+    total: number
+    unique_emails: number
+    companies: number
+    named_contacts: number
+    role_emails: number
+    with_phone: number
+    average_score: number
+    last_hour: number
+    last_24h: number
+    last_lead_at: string
+  }
+  crawl: {
+    pages_crawled: number
+    emails_found: number
+    domains_crawled: number
+    domains_discovered: number
+    domains_by_status: Record<string, number>
+  }
+  verticals: Array<{ name: string; leads: number }>
+  sources: Array<{ name: string; leads: number }>
+  geography: { in_area: number; out_of_area: number; unknown: number }
+}
+
+export interface DomainEmail {
+  id: number
+  email: string
+  email_type: string
+  full_name: string
+  job_title: string
+  score: number
+  found_at: string
+  page_url: string
+}
+
+export interface DomainCard {
+  domain: string
+  company_name: string
+  website: string
+  industry: string
+  source_name: string
+  city: string
+  country: string
+  area_match: string
+  leads: number
+  unique_emails: number
+  named_contacts: number
+  role_emails: number
+  average_score: number
+  last_seen: string
+  pages_crawled: number
+  status: string
+  emails: DomainEmail[]
+}
+
+export interface DomainCardPage {
+  total: number
+  limit: number
+  offset: number
+  sort: string
+  domains: DomainCard[]
+  generated_at: string
+}
+
+export interface DivisionEmail {
+  id: number
+  email: string
+  email_type: string
+  full_name: string
+  company_name: string
+  found_at: string
+}
+
+/** One of Headfield's service lines, with what has been harvested for it. */
+export interface DivisionCard {
+  key: string
+  name: string
+  short: string
+  blurb: string
+  emails: number
+  unique_emails: number
+  companies: number
+  named_contacts: number
+  role_emails: number
+  with_phone: number
+  average_score: number
+  runs: number
+  last_seen: string
+  top_sources: Array<{ name: string; emails: number }>
+  recent_emails: DivisionEmail[]
+}
+
+export interface DivisionCardPage {
+  divisions: DivisionCard[]
+  total_emails: number
+  covered: number
+  generated_at: string
+}

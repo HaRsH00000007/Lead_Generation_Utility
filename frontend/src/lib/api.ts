@@ -1,4 +1,6 @@
-import type { InputAnalysis, InputType, Job, JobStats, Lead, LeadFilters, LeadPage } from './types'
+import type {
+  AdminStats, DivisionCardPage, DomainCardPage, InputAnalysis, InputType, Job, JobStats, Lead, LeadFilters, LeadPage,
+} from './types'
 
 const BASE = '/api/leadgen'
 
@@ -130,6 +132,25 @@ export const api = {
   /** Every unique lead accumulated across all runs. */
   downloadMasterCsv: () =>
     api.downloadFile('/master/download', 'master_leads.csv'),
+
+  // --- admin dashboard ----------------------------------------------------
+  getAdminStats: () => request<AdminStats>('/admin/stats'),
+
+  getAdminDivisions: () => request<DivisionCardPage>('/admin/divisions'),
+
+  getAdminDomains: (params: {
+    limit?: number; offset?: number; search?: string; industry?: string; sort?: string
+  } = {}) => {
+    const query = new URLSearchParams()
+    if (params.limit != null) query.set('limit', String(params.limit))
+    if (params.offset != null) query.set('offset', String(params.offset))
+    if (params.search) query.set('search', params.search)
+    if (params.industry) query.set('industry', params.industry)
+    if (params.sort) query.set('sort', params.sort)
+    return request<DomainCardPage>(`/admin/domains?${query.toString()}`)
+  },
+
+  getAdminIndustries: () => request<{ industries: string[] }>('/admin/industries'),
 
   getMasterStats: () =>
     request<{ exists: boolean; filename: string; rows: number; unique_emails: number; companies: number; path: string }>('/master'),

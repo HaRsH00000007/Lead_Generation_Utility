@@ -38,7 +38,13 @@ from ..scraper.links import build_candidates, is_company_candidate
 from ..scraper.parser import parse
 from ..scraper.source_analyzer import classify_source
 from ..scraper.validators import UrlValidationError, validate_url
-from ..services import export_service, job_service, lead_service, master_export_service
+from ..services import (
+    admin_service,
+    export_service,
+    job_service,
+    lead_service,
+    master_export_service,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/leadgen", tags=["leadgen"])
@@ -572,3 +578,63 @@ def download_master() -> Response:
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+# ---------------------------------------------------------------------------
+# admin dashboard
+# ---------------------------------------------------------------------------
+# Read-only views over what the pipeline already stored. These never start,
+# alter or cancel anything - the dashboard observes the system, it does not
+# drive it.
+
+@router.get("/admin/stats")
+def admin_stats(session: Session = Depends(get_session)) -> dict:
+    """Headline numbers for the whole installation."""
+    return admin_service.system_stats(session)
+
+
+@router.get("/admin/divisions")
+def admin_divisions(session: Session = Depends(get_session)) -> dict:
+    """One card per Headfield division, with what has been harvested for it.
+
+    Every division is returned, including those with nothing yet: a zero says
+    no work has been done there, which is a fact worth showing.
+    """
+    return admin_service.division_cards(session)
+
+
+@router.get("/admin/domains")
+def admin_domains(
+    limit: int = Query(24, ge=1, le=admin_service.MAX_CARDS),
+    offset: int = Query(0, ge=0),
+    search: str = Query("", max_length=200),
+    industry: str = Query("", max_length=80),
+    sort: str = Query("leads"),
+    job_id: str = Query("", max_length=64),
+    session: Session = Depends(get_session),
+) -> dict:
+    """One card per company domain, with the addresses harvested from it.
+
+    Cards are the live part of the dashboard: while a crawl runs, a domain's
+    ``leads`` count and ``emails`` preview grow on each poll.
+    """
+    if sort not in admin_service.SORTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"sort must be one of: {', '.join(sorted(admin_service.SORTS))}",
+        )
+    return admin_service.domain_cards(
+        session,
+        limit=limit,
+        offset=offset,
+        search=search,
+        industry=industry,
+        sort=sort,
+        job_id=job_id,
+    )
+
+
+@router.get("/admin/industries")
+def admin_industries(session: Session = Depends(get_session)) -> dict:
+    """Industries that have leads, for the dashboard filter."""
+    return {"industries": admin_service.industries(session)}

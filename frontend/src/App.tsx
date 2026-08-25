@@ -5,6 +5,7 @@ import { SourceForm } from './components/SourceForm'
 import { RunStatus } from './components/RunStatus'
 import { LeadTable } from './components/LeadTable'
 import { LeadDrawer } from './components/LeadDrawer'
+import { AdminDashboard } from './components/AdminDashboard'
 import {
   applyTheme, loadPreference, resolveTheme, savePreference, watchSystemTheme,
   THEME_OPTIONS, type ThemePreference,
@@ -13,7 +14,10 @@ import {
 const PAGE_SIZE = 100
 const POLL_MS = 1500
 
+type View = 'discovery' | 'admin'
+
 export default function App() {
+  const [view, setView] = useState<View>('discovery')
   const [themePref, setThemePref] = useState<ThemePreference>(loadPreference)
   const [limits, setLimits] = useState<Record<string, number | boolean> | null>(null)
   const [job, setJob] = useState<Job | null>(null)
@@ -205,6 +209,24 @@ export default function App() {
           <span>Lead Generation</span>
           <span className="brand-sub">Discovery &amp; Extraction Engine</span>
         </div>
+        <nav className="view-switch" role="group" aria-label="View">
+          <button
+            type="button"
+            className={`view-opt${view === 'discovery' ? ' active' : ''}`}
+            onClick={() => setView('discovery')}
+            aria-pressed={view === 'discovery'}
+          >
+            Discovery
+          </button>
+          <button
+            type="button"
+            className={`view-opt${view === 'admin' ? ' active' : ''}`}
+            onClick={() => setView('admin')}
+            aria-pressed={view === 'admin'}
+          >
+            Admin
+          </button>
+        </nav>
         <div className="topbar-spacer" />
         <div className="theme-switch" role="group" aria-label="Colour theme">
           {THEME_OPTIONS.map((option) => (
@@ -224,6 +246,10 @@ export default function App() {
       </header>
 
       <main className="main">
+        {view === 'admin' && <AdminDashboard />}
+
+        {view === 'discovery' && (
+          <>
         <SourceForm onSubmit={createJob} onAnalyze={analyze} busy={submitting} limits={limits} />
 
         {error && (
@@ -279,6 +305,8 @@ export default function App() {
               ))}
             </div>
           </section>
+        )}
+          </>
         )}
       </main>
 

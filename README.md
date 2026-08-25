@@ -92,7 +92,7 @@ cd ../backend && python -m uvicorn app.main:app --port 8000
 ### Tests
 
 ```bash
-python -m pytest            # from the project root; 709 tests, no network access
+python -m pytest            # from the project root; 751 tests, no network access
 ```
 
 Every measured defect in this README is pinned by a regression test: the
@@ -674,6 +674,57 @@ decision rather than a hidden one.
 Worth knowing: on the bundled accounting sources, most results are genuinely
 out of area — those directories are global. The columns make that visible; they
 do not fix it. Narrowing geography means adding regional sources.
+
+---
+
+## Admin dashboard
+
+The UI has two views, switched from the top bar: **Discovery** (start a run,
+watch it, work its leads) and **Admin**.
+
+The dashboard is a window onto the whole installation rather than one run:
+
+* **Stat tiles** - unique addresses, companies, named contacts, addresses with a
+  phone, pages crawled, runs and time spent crawling.
+* **Breakdowns** - leads by vertical, leads by source, and the geography split
+  (in area / out of area / no location published).
+* **Division cards** - one card per Headfield service line (Accounting, RPO,
+  LPO), showing how many addresses have been scraped for it, how many are
+  distinct, the companies and named contacts behind them, the runs it took, the
+  directories they came from, and the newest addresses as they land.
+* **Company cards** - one card per company domain that has actually produced an
+  address, carrying that domain's addresses, who they belong to, how many pages
+  were crawled and when it was last seen. Search by domain, company or address;
+  filter by vertical; sort by count, recency, score or name.
+
+A lead is attributed to a division by **what the run searched for**, not by
+which directory happened to list the company: a general accounting run scans
+the forensic and bookkeeping directories too, so its leads carry those source
+names while the work was Accounting. Where a run has no query - a direct URL -
+the source directory decides, and the coarse industry is the last resort.
+Divisions are defined in `backend/app/services/divisions.py`; the accounting
+sub-lines (bookkeeping, tax, forensic, outsourced, virtual) currently fold into
+Accounting, and splitting one out is a single entry in that tuple.
+
+Cards are the live part: while a crawl is running the counts and the address
+previews grow on each poll (every 4s). Polling pauses when the browser tab is
+hidden and can be paused by hand, because there is no point asking the server
+questions nobody is reading.
+
+A **division** with no work yet still gets a card: zero is a real answer, and
+omitting it would hide a gap in coverage. A **company domain** with no addresses
+is deliberately not a card - that one would imply we know something about a
+company when we do not.
+
+Three read-only endpoints back it, and none of them can start, alter or cancel
+anything:
+
+```
+GET /api/leadgen/admin/stats
+GET /api/leadgen/admin/divisions
+GET /api/leadgen/admin/domains?limit&offset&search&industry&sort&job_id
+GET /api/leadgen/admin/industries
+```
 
 ---
 
