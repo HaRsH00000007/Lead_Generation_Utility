@@ -155,10 +155,21 @@ class BaseScraper:
                 except Exception as exc:
                     logger.warning("extract_page failed for %s: %s", fetch.final_url, exc)
 
-            remaining = max_pages - result.pages_processed - len(pending)
+            # The plan is recomputed on every fetched page, against the whole
+            # remaining page budget rather than budget-minus-queue: a queue
+            # built from page 1 alone would otherwise pin ``remaining`` at 0
+            # and silently discard the pagination links every later page
+            # reveals. The queue may briefly hold more URLs than the budget -
+            # the loop condition still caps the pages actually fetched, and
+            # the surplus is what keeps the walk going when a synthesised
+            # page turns out not to exist.
+            remaining = max(1, max_pages) - result.pages_processed
             if remaining > 0 and self.should_paginate(page, fetch.final_url):
+                queued = {url.rstrip("/").lower() for url in pending}
                 for next_url in paginate(page, fetch.final_url, limit=remaining):
-                    if next_url.rstrip("/").lower() not in visited:
+                    next_key = next_url.rstrip("/").lower()
+                    if next_key not in visited and next_key not in queued:
+                        queued.add(next_key)
                         pending.append(next_url)
                         result.next_urls.append(next_url)
 

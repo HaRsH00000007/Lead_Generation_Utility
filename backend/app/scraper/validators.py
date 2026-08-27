@@ -10,11 +10,20 @@ Two jobs live here:
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import re
 import socket
+import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+try:
+    # PSL-backed registrable-domain lookup. Optional: the curated suffix list
+    # below keeps domain normalisation working when the package is absent.
+    from publicsuffix2 import get_sld as _psl_get_sld
+except ImportError:  # pragma: no cover - exercised via the fallback tests
+    _psl_get_sld = None
 
 from ..constants import (
     DISPOSABLE_EMAIL_DOMAINS,
@@ -120,12 +129,11 @@ def normalize_input_url(raw: str) -> str:
     return url
 
 
-def validate_url(raw: str, *, allow_private: bool = False, resolve_dns: bool = True) -> ValidatedUrl:
-    """Validate a URL for fetching. Raises UrlValidationError when unsafe.
+def _validate_url_structure(raw: str, *, allow_private: bool) -> tuple[ValidatedUrl, bool]:
+    """Every check that needs no network: scheme, hostname, port, literal IPs.
 
-    ``resolve_dns`` performs a real DNS lookup and rejects hosts that resolve
-    into private/reserved space. That is the actual SSRF guard - a public
-    hostname can still point at 127.0.0.1.
+    Returns (validated, needs_dns): ``needs_dns`` is True when the host is a
+    name whose resolved addresses still have to pass the SSRF guard.
     """
     url = normalize_input_url(raw)
     parts = urlsplit(url)
@@ -159,11 +167,44 @@ def validate_url(raw: str, *, allow_private: bool = False, resolve_dns: bool = T
     literal_ip = _parse_ip(host)
     if literal_ip is not None:
         _assert_public_ip(literal_ip, host, allow_private=allow_private)
-    elif resolve_dns and not allow_private:
-        for ip in resolve_host(host):
-            _assert_public_ip(ip, host, allow_private=allow_private)
 
-    return ValidatedUrl(url=url, scheme=scheme, host=host, port=port, path=parts.path or "/")
+    validated = ValidatedUrl(url=url, scheme=scheme, host=host, port=port, path=parts.path or "/")
+    return validated, literal_ip is None
+
+
+def validate_url(raw: str, *, allow_private: bool = False, resolve_dns: bool = True) -> ValidatedUrl:
+    """Validate a URL for fetching. Raises UrlValidationError when unsafe.
+
+    ``resolve_dns`` performs a real DNS lookup and rejects hosts that resolve
+    into private/reserved space. That is the actual SSRF guard - a public
+    hostname can still point at 127.0.0.1.
+    """
+    validated, needs_dns = _validate_url_structure(raw, allow_private=allow_private)
+    if needs_dns and resolve_dns and not allow_private:
+        for ip in resolve_host(validated.host):
+            _assert_public_ip(ip, validated.host, allow_private=allow_private)
+    return validated
+
+
+async def validate_url_async(
+    raw: str,
+    *,
+    allow_private: bool = False,
+    resolve_dns: bool = True,
+    dns_cache_ttl: float = 0.0,
+) -> ValidatedUrl:
+    """:func:`validate_url` for async callers: identical checks, but DNS runs
+    through the event loop's resolver instead of blocking it, and resolved
+    addresses can be cached for ``dns_cache_ttl`` seconds (0 disables caching).
+
+    The SSRF semantics are the same as the sync path: the resolved IP list is
+    what gets checked, cached or not.
+    """
+    validated, needs_dns = _validate_url_structure(raw, allow_private=allow_private)
+    if needs_dns and resolve_dns and not allow_private:
+        for ip in await resolve_host_async(validated.host, cache_ttl=dns_cache_ttl):
+            _assert_public_ip(ip, validated.host, allow_private=allow_private)
+    return validated
 
 
 def is_safe_url(raw: str, *, allow_private: bool = False, resolve_dns: bool = True) -> bool:
@@ -206,6 +247,10 @@ def resolve_host(host: str) -> list:
         infos = socket.getaddrinfo(host, None)
     except OSError:
         return []
+    return _addrinfo_to_ips(infos)
+
+
+def _addrinfo_to_ips(infos) -> list:
     out = []
     for info in infos:
         addr = info[4][0]
@@ -214,6 +259,49 @@ def resolve_host(host: str) -> list:
         except ValueError:
             continue
     return out
+
+
+#: A failed lookup is remembered only briefly: a transient resolver hiccup
+#: must not blank the SSRF check's view of a host for the full success TTL.
+DNS_FAILURE_TTL_SECONDS = 15.0
+
+#: Bounds the cache so a very large run cannot grow it without limit.
+_DNS_CACHE_MAX = 4096
+
+#: host -> (expires_at_monotonic, resolved IPs). The IP list itself is cached
+#: (never a pass/fail verdict) so every caller still checks real addresses.
+_dns_cache: dict[str, tuple[float, list]] = {}
+
+
+def clear_dns_cache() -> None:
+    _dns_cache.clear()
+
+
+async def resolve_host_async(host: str, *, cache_ttl: float = 0.0) -> list:
+    """Async :func:`resolve_host` with an optional per-host TTL cache.
+
+    Runs through ``loop.getaddrinfo`` so a slow resolver never blocks the
+    event loop. ``cache_ttl`` <= 0 disables caching entirely.
+    """
+    now = time.monotonic()
+    if cache_ttl > 0:
+        cached = _dns_cache.get(host)
+        if cached is not None and cached[0] > now:
+            return list(cached[1])
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None)
+        ips = _addrinfo_to_ips(infos)
+    except OSError:
+        ips = []
+    if cache_ttl > 0:
+        if len(_dns_cache) >= _DNS_CACHE_MAX:
+            for key in [k for k, (expires, _) in _dns_cache.items() if expires <= now]:
+                _dns_cache.pop(key, None)
+            if len(_dns_cache) >= _DNS_CACHE_MAX:
+                _dns_cache.clear()
+        ttl = cache_ttl if ips else min(cache_ttl, DNS_FAILURE_TTL_SECONDS)
+        _dns_cache[host] = (now + ttl, ips)
+    return ips
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +345,16 @@ def registrable_domain(host_or_url: str) -> str:
         if host.endswith("." + shared):
             label = host[: -len(shared) - 1].split(".")[-1]
             return f"{label}.{shared}"
+
+    if _psl_get_sld is not None:
+        try:
+            sld = _psl_get_sld(host)
+        except Exception:
+            sld = None
+        # get_sld collapses an unlisted TLD to just the TLD; the curated list
+        # below handles that case rather than losing the company label.
+        if sld and ("." in sld or "." not in host):
+            return sld
 
     labels = host.split(".")
     if len(labels) <= 2:

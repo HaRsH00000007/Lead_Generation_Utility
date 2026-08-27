@@ -175,7 +175,8 @@ class GeoProbe:
         self.intent = intent or StructuredIntent()
 
     # -- one company -------------------------------------------------------
-    async def probe(self, domain: str, website_url: str = "") -> GeoProbeResult:
+    async def probe(self, domain: str, website_url: str = "",
+                    should_stop=None) -> GeoProbeResult:
         """Try a few cheap pages until one publishes an address.
 
         Never raises: an unreachable company comes back UNKNOWN with the
@@ -190,6 +191,11 @@ class GeoProbe:
         before_browser = self.fetcher.browser_pages
 
         for path in PROBE_PATHS[: self.crawl_config.geo_probe_max_pages]:
+            # Checked between every page, not just between companies: a slow
+            # site must not hold a cancelled run hostage for its whole probe.
+            if should_stop is not None and should_stop():
+                result.error = result.error or "cancelled"
+                break
             url = f"{scheme}://{host}{path}" if path != "/" else f"{scheme}://{host}/"
             # Charged to the geo lane, so escalations here cannot spend the
             # deep crawl's browser budget.
@@ -297,7 +303,9 @@ class GeoProbe:
         if not pending:
             return {}
 
-        slots = asyncio.Semaphore(max(1, min(self.settings.crawl_concurrency, 8)))
+        # Probes are cheap HTTP fetches, so they parallelise like the deep
+        # crawl's domains do - not like its per-page requests.
+        slots = asyncio.Semaphore(max(1, min(self.settings.max_parallel_domains, 16)))
         results: dict[str, GeoProbeResult] = {}
         lock = asyncio.Lock()
 
@@ -306,9 +314,24 @@ class GeoProbe:
                 if should_stop is not None and should_stop():
                     return
                 try:
-                    outcome = await self.probe(candidate.domain, candidate.website_url)
+                    # One wedged company (a hung fetch, a tarpit) must not
+                    # stall the whole stage; past the wall it goes UNKNOWN
+                    # and stays deep-crawl eligible under policy.
+                    outcome = await asyncio.wait_for(
+                        self.probe(candidate.domain, candidate.website_url,
+                                   should_stop=should_stop),
+                        self.settings.geo_probe_company_timeout,
+                    )
                 except asyncio.CancelledError:
                     raise
+                except asyncio.TimeoutError:
+                    logger.warning("geo probe timed out for %s after %.0fs",
+                                   candidate.domain,
+                                   self.settings.geo_probe_company_timeout)
+                    outcome = GeoProbeResult(domain=candidate.domain, attempted=True,
+                                             error="probe_timeout")
+                    outcome.verdict = GeoVerdict(GeoTier.UNKNOWN, GeoConfidence.UNKNOWN,
+                                                 "", ["probe_timeout"])
                 except Exception as exc:
                     logger.warning("geo probe failed for %s: %s", candidate.domain, exc)
                     outcome = GeoProbeResult(domain=candidate.domain, attempted=True,

@@ -33,6 +33,9 @@ class JobRegistry:
     def __init__(self, max_concurrent: int):
         self._tasks: dict[str, asyncio.Task] = {}
         self._cancels: dict[str, asyncio.Event] = {}
+        #: Why a job was told to stop ("user", ...). A timeout never records
+        #: one, which is how the runner tells the two cancel sources apart.
+        self._cancel_reasons: dict[str, str] = {}
         self._slots = asyncio.Semaphore(max_concurrent)
         self._lock = asyncio.Lock()
 
@@ -45,22 +48,33 @@ class JobRegistry:
         async with self._lock:
             self._tasks.pop(job_id, None)
             self._cancels.pop(job_id, None)
+            self._cancel_reasons.pop(job_id, None)
 
-    async def cancel(self, job_id: str) -> bool:
+    async def cancel(self, job_id: str, reason: str = "user") -> bool:
         """Signal the job to stop. True when a running job was signalled."""
         async with self._lock:
             event = self._cancels.get(job_id)
             task = self._tasks.get(job_id)
-        if event is None or task is None or task.done():
-            return False
+            if event is None or task is None or task.done():
+                return False
+            # Recorded before the event fires, so whoever observes the
+            # cancellation can already see who asked for it.
+            self._cancel_reasons[job_id] = reason
         event.set()
         # Give the pipeline a beat to unwind cleanly at its next checkpoint.
         await asyncio.sleep(0)
         return True
 
+    def cancel_reason(self, job_id: str) -> str:
+        """Who asked this job to stop; '' when nobody did."""
+        return self._cancel_reasons.get(job_id, "")
+
     def is_running(self, job_id: str) -> bool:
         task = self._tasks.get(job_id)
         return task is not None and not task.done()
+
+    def task_for(self, job_id: str) -> asyncio.Task | None:
+        return self._tasks.get(job_id)
 
     @property
     def running_count(self) -> int:
@@ -166,11 +180,20 @@ async def start_job(job_id: str, request: JobCreateRequest, parsed: ParsedSource
                 try:
                     await asyncio.wait_for(pipeline.run(), timeout=settings.job_timeout_seconds)
                 except asyncio.TimeoutError:
-                    await _mark_failed(
-                        job_id,
-                        f"The job exceeded the {settings.job_timeout_seconds}s time limit and was stopped.",
-                        "JOB_TIMEOUT",
-                    )
+                    if registry.cancel_reason(job_id) == "user":
+                        # The user asked first; the timeout merely raced the
+                        # unwind, so their cancellation is what stands.
+                        await _mark_cancelled(job_id)
+                    else:
+                        # The pipeline's CancelledError handler has already
+                        # written CANCELLED "by user" - which is a lie here,
+                        # so the timeout verdict overrides it.
+                        await _mark_failed(
+                            job_id,
+                            f"The job exceeded the {settings.job_timeout_seconds}s time limit and was stopped.",
+                            "JOB_TIMEOUT",
+                            override_cancelled=True,
+                        )
         except asyncio.CancelledError:
             await _mark_cancelled(job_id)
         except Exception as exc:  # pragma: no cover - defensive
@@ -204,6 +227,23 @@ async def cancel_job(job_id: str) -> bool:
     return True
 
 
+async def stop_job(job_id: str, timeout: float = 10.0) -> None:
+    """Block until a running job's task has fully unwound.
+
+    Deleting a job row while its pipeline is mid-write leaves the pipeline
+    working against a row that no longer exists, so callers about to delete
+    must wait here first. A task that ignores its cancel signal past the
+    grace period is hard-cancelled and awaited again.
+    """
+    task = registry.task_for(job_id)
+    if task is None or task.done():
+        return
+    _done, pending = await asyncio.wait({task}, timeout=timeout)
+    if pending:
+        task.cancel()
+        await asyncio.wait({task}, timeout=5.0)
+
+
 def get_job(session: Session, job_id: str) -> LeadJob | None:
     return session.execute(select(LeadJob).where(LeadJob.job_id == job_id)).scalar_one_or_none()
 
@@ -221,11 +261,16 @@ async def _mark_started(job_id: str) -> None:
     await asyncio.to_thread(write)
 
 
-async def _mark_failed(job_id: str, error: str, code: str) -> None:
+async def _mark_failed(job_id: str, error: str, code: str, *, override_cancelled: bool = False) -> None:
     def write() -> None:
         with session_scope() as session:
             job = session.execute(select(LeadJob).where(LeadJob.job_id == job_id)).scalar_one_or_none()
-            if job is None or job.status in (JobStatus.COMPLETED.value, JobStatus.CANCELLED.value):
+            terminal = {JobStatus.COMPLETED.value}
+            if not override_cancelled:
+                # A timeout kill passes override_cancelled=True: the pipeline
+                # wrote CANCELLED while being torn down, but the job FAILED.
+                terminal.add(JobStatus.CANCELLED.value)
+            if job is None or job.status in terminal:
                 return
             job.status = JobStatus.FAILED.value
             job.stage = JobStage.DONE.value

@@ -8,7 +8,7 @@ Design notes
   a small per-host delay stops us hammering a single site.
 * Responses stream so we can abort as soon as they exceed the size cap instead
   of buffering a 200 MB file.
-* robots.txt is fetched once per origin and cached. A site that disallows us is
+* robots.txt is fetched once per host and cached. A site that disallows us is
   recorded as ROBOTS_BLOCKED and skipped - never worked around.
 * Every failure is classified, never raised into the job. One dead site must
   not stop a run.
@@ -32,7 +32,7 @@ import httpx
 from ..config import Settings, settings as default_settings
 from ..constants import FetchStatus
 from ..crawler.config import BrowserLane
-from .validators import UrlValidationError, validate_url
+from .validators import UrlValidationError, validate_url_async
 
 logger = logging.getLogger(__name__)
 
@@ -119,10 +119,18 @@ class FetchResult:
     error: str = ""
     bytes_downloaded: int = 0
     from_robots_cache: bool = False
+    #: Visible-text length of ``html``. -1 = not computed yet; use
+    #: :meth:`visible_text_len` so each body is stripped at most once.
+    text_len: int = -1
 
     @property
     def ok(self) -> bool:
         return self.status is FetchStatus.OK and bool(self.html)
+
+    def visible_text_len(self) -> int:
+        if self.text_len < 0:
+            self.text_len = len(_rough_text(self.html))
+        return self.text_len
 
 
 @dataclass
@@ -232,7 +240,14 @@ class Fetcher:
             )
             self._client = httpx.AsyncClient(
                 headers=self._default_headers(),
-                timeout=httpx.Timeout(self.settings.request_timeout),
+                # The connect phase gets its own, shorter budget: a host that
+                # cannot open a socket in connect_timeout never will.
+                timeout=httpx.Timeout(
+                    connect=self.settings.connect_timeout,
+                    read=self.settings.request_timeout,
+                    write=self.settings.request_timeout,
+                    pool=self.settings.request_timeout,
+                ),
                 follow_redirects=self.settings.follow_redirects,
                 max_redirects=self.settings.max_redirects,
                 limits=limits,
@@ -409,7 +424,7 @@ class Fetcher:
                 continue
             # Same rule as the single-page path: keep the render only when it
             # actually carries more readable text.
-            if len(_rough_text(rendered.html)) > len(_rough_text(http_result.html)):
+            if rendered.visible_text_len() > http_result.visible_text_len():
                 results[index] = rendered
 
     def _wants_browser(self, result: FetchResult) -> bool:
@@ -417,7 +432,7 @@ class Fetcher:
         if self.crawl_config.should_escalate(result.status.value):
             return True
         return bool(result.ok) and self.crawl_config.should_escalate_thin(
-            result.html, len(_rough_text(result.html))
+            result.html, result.visible_text_len()
         )
 
     async def _apply_policy(
@@ -432,10 +447,13 @@ class Fetcher:
         respect_robots = self.settings.respect_robots if check_robots is None else check_robots
 
         try:
-            validated = validate_url(
+            # Async DNS: resolution goes through the event loop's resolver
+            # (cached per host) so a slow lookup never stalls other fetches.
+            validated = await validate_url_async(
                 url,
                 allow_private=self.settings.allow_private_networks,
                 resolve_dns=True,
+                dns_cache_ttl=self.settings.dns_cache_ttl_seconds,
             )
         except UrlValidationError as exc:
             return FetchResult(
@@ -517,7 +535,7 @@ class Fetcher:
         # text. A browser that "succeeds" but returns the same empty shell has
         # bought nothing, and the original status (JS_REQUIRED, BLOCKED) is the
         # more honest thing to report than a 200 with no content in it.
-        if len(_rough_text(rendered.html)) <= len(_rough_text(http_result.html)):
+        if rendered.visible_text_len() <= http_result.visible_text_len():
             logger.info(
                 "fetch.escalation_added_nothing url=%s status=%s",
                 target, http_result.status.value,
@@ -593,26 +611,35 @@ class Fetcher:
     # -- internals ---------------------------------------------------------
     async def _fetch_with_retries(self, url: str, started: float) -> FetchResult:
         attempts = max(1, self.settings.max_retries + 1)
+        # Timeouts get a smaller allowance: each timed-out attempt has already
+        # held a concurrency slot for the full read timeout, and rarely
+        # recovers after a backoff measured in seconds.
+        timeout_attempts = max(1, self.settings.max_timeout_retries + 1)
         last: FetchResult | None = None
         for attempt in range(attempts):
             last = await self._fetch_once(url, started)
             if last.status is FetchStatus.OK or not _is_transient(last.status):
                 return last
-            if attempt < attempts - 1:
-                delay = self.settings.retry_backoff_seconds * (2**attempt)
-                if last.status is FetchStatus.HTTP_429:
-                    delay = max(delay, 3.0)
-                await asyncio.sleep(delay)
+            allowed = timeout_attempts if last.status is FetchStatus.TIMEOUT else attempts
+            if attempt + 1 >= allowed:
+                return last
+            delay = self.settings.retry_backoff_seconds * (2**attempt)
+            if last.status is FetchStatus.HTTP_429:
+                delay = max(delay, 3.0)
+            await asyncio.sleep(delay)
         return last  # type: ignore[return-value]
 
     async def _fetch_once(self, url: str, started: float) -> FetchResult:
         assert self._client is not None, "Fetcher.start() was not awaited"
         host = urlsplit(url).netloc.lower()
 
-        async with self._global_sem:
-            host_sem = await self._host_semaphore(host)
-            async with host_sem:
-                await self._respect_host_delay(host)
+        # Acquisition order is host -> delay -> global everywhere, so the two
+        # semaphores cannot deadlock and a host-politeness sleep never parks a
+        # run-wide concurrency slot.
+        host_sem = await self._host_semaphore(host)
+        async with host_sem:
+            await self._respect_host_delay(host)
+            async with self._global_sem:
                 try:
                     return await self._stream(url, started)
                 except httpx.TooManyRedirects as exc:
@@ -720,7 +747,10 @@ class Fetcher:
             except (LookupError, UnicodeDecodeError):
                 html = body.decode("utf-8", errors="replace")
 
-            status = classify_body(html)
+            # Visible text is stripped once here; classification, thin-page
+            # escalation and render comparison all reuse the same length.
+            text_len = len(_rough_text(html))
+            status = classify_body(html, text_len=text_len)
             return FetchResult(
                 url=url,
                 final_url=final_url,
@@ -731,6 +761,7 @@ class Fetcher:
                 elapsed_ms=_ms(started),
                 bytes_downloaded=total,
                 error="" if status is FetchStatus.OK else status.value,
+                text_len=text_len,
             )
 
     def _fail(self, url: str, status: FetchStatus, exc: Exception, started: float) -> FetchResult:
@@ -767,8 +798,7 @@ class Fetcher:
         """True when robots.txt permits our UA. Fail-open on fetch errors,
         because an unreachable robots.txt is not a disallow signal."""
         parts = urlsplit(url)
-        origin = f"{parts.scheme}://{parts.netloc}"
-        parser = await self._get_robots(origin)
+        parser = await self._get_robots(parts.scheme, parts.netloc)
         if parser is None:
             return True
         try:
@@ -776,16 +806,19 @@ class Fetcher:
         except Exception:  # pragma: no cover - robotparser edge cases
             return True
 
-    async def _get_robots(self, origin: str) -> RobotFileParser | None:
-        if origin in self._robots:
-            return self._robots[origin]
+    async def _get_robots(self, scheme: str, netloc: str) -> RobotFileParser | None:
+        # Keyed by netloc, not scheme+netloc: a site reached over both http
+        # and https serves one robots policy, so it is fetched once per host.
+        key = netloc.lower()
+        if key in self._robots:
+            return self._robots[key]
         async with self._lock:
-            lock = self._robots_locks.setdefault(origin, asyncio.Lock())
+            lock = self._robots_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            if origin in self._robots:
-                return self._robots[origin]
-            parser = await self._load_robots(origin)
-            self._robots[origin] = parser
+            if key in self._robots:
+                return self._robots[key]
+            parser = await self._load_robots(f"{scheme}://{netloc}")
+            self._robots[key] = parser
             return parser
 
     async def _load_robots(self, origin: str) -> RobotFileParser | None:
@@ -810,7 +843,7 @@ class Fetcher:
 
     def crawl_delay_for(self, url: str) -> float | None:
         parts = urlsplit(url)
-        parser = self._robots.get(f"{parts.scheme}://{parts.netloc}")
+        parser = self._robots.get(parts.netloc.lower())
         if parser is None:
             return None
         try:
@@ -870,10 +903,12 @@ def _looks_like_tls(message: str) -> bool:
     )
 
 
-def classify_body(html: str) -> FetchStatus:
+def classify_body(html: str, *, text_len: int | None = None) -> FetchStatus:
     """Detect anti-bot interstitials and JS-only shells.
 
     We never try to defeat these - we label them so the run reports honestly.
+    ``text_len`` lets a caller that already stripped the body pass the visible
+    text length instead of paying for a second strip.
     """
     if not html or not html.strip():
         return FetchStatus.JS_REQUIRED
@@ -883,7 +918,8 @@ def classify_body(html: str) -> FetchStatus:
         if signature in lowered:
             return FetchStatus.BLOCKED
 
-    text_len = len(_rough_text(html))
+    if text_len is None:
+        text_len = len(_rough_text(html))
 
     # Weak signals only count on a page with essentially no other content.
     if text_len <= WEAK_BLOCK_MAX_TEXT:

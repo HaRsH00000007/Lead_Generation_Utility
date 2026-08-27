@@ -509,12 +509,12 @@ async def crawl_domains(
     progress.domains_total = len(targets)
     budget_remaining = total_page_budget if total_page_budget is not None else config.max_total_pages
     budget_lock = asyncio.Lock()
-
-    def budget() -> int:
-        return budget_remaining
+    per_domain_cap = (
+        max_pages_per_domain if max_pages_per_domain is not None else config.max_pages_per_domain
+    )
 
     # Domain-level concurrency; the fetcher still bounds actual requests.
-    domain_slots = asyncio.Semaphore(max(1, min(config.crawl_concurrency, 8)))
+    domain_slots = asyncio.Semaphore(max(1, config.max_parallel_domains))
     results: list[DomainCrawlResult] = []
 
     async def run(target: DomainTarget) -> DomainCrawlResult:
@@ -522,7 +522,15 @@ async def crawl_domains(
         async with domain_slots:
             if should_stop is not None and should_stop():
                 return DomainCrawlResult(domain=target.domain, status=DomainStatus.SKIPPED_BUDGET)
-            if budget_remaining <= 0:
+            # The budget is a reservation, not a check-then-decrement: each
+            # domain atomically takes its page allowance up front and returns
+            # what it did not use. Concurrent domains reading one shared
+            # counter could otherwise overshoot max_total_pages by a domain's
+            # worth per parallel slot.
+            async with budget_lock:
+                reserved = max(0, min(per_domain_cap, budget_remaining))
+                budget_remaining -= reserved
+            if reserved <= 0:
                 return DomainCrawlResult(
                     domain=target.domain,
                     status=DomainStatus.SKIPPED_BUDGET,
@@ -535,8 +543,7 @@ async def crawl_domains(
                     target.candidates,
                     config=config,
                     intent=intent,
-                    max_pages=max_pages_per_domain,
-                    budget=budget,
+                    max_pages=reserved,
                     should_stop=should_stop,
                     discovered_from=target.discovered_from_url,
                 )
@@ -550,8 +557,9 @@ async def crawl_domains(
                     error=f"{type(exc).__name__}: {exc}"[:300],
                 )
 
+            used = result.pages_fetched + result.pages_failed
             async with budget_lock:
-                budget_remaining -= result.pages_fetched + result.pages_failed
+                budget_remaining += max(0, reserved - used)
 
             # Carry the source-page relevance forward when the crawl itself
             # could not judge (e.g. nothing fetched).

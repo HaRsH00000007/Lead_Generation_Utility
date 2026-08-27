@@ -173,8 +173,19 @@ class BusinessCandidate:
         Before a profile is resolved the domain is unknown, so two directories
         listing the same firm look like two businesses. They are merged on
         domain once resolution has run - see ``merge_by_domain``.
+
+        The last-resort name key is scoped by city (or, failing that, by
+        source): "Smith & Associates" in Boston and "Smith & Associates" in
+        Denver are different firms, and a bare-name key would silently merge
+        them into one.
         """
-        return (self.domain or self.profile_url or self.company_name).lower().strip()
+        if self.domain:
+            return self.domain.lower().strip()
+        if self.profile_url:
+            return self.profile_url.lower().strip()
+        name = (self.company_name or "").lower().strip()
+        scope = (self.city or self.source_name or "").lower().strip()
+        return f"{name}|{scope}" if name and scope else name
 
     def record_source(self, name: str = "", url: str = "", profile_url: str = "") -> None:
         """Remember one place this business was found, without duplicates."""

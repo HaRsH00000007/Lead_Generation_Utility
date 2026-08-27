@@ -68,25 +68,27 @@ def deduplicate(leads: list[NormalizedLead]) -> DedupeResult:
             result.email_duplicates += 1
 
     # --- level 2: person ---------------------------------------------------
-    by_person: dict[str, NormalizedLead] = {}
+    # person-key -> index into survivors, so replacing a beaten lead is a
+    # dict lookup rather than a linear scan over dataclass equality.
+    person_index: dict[str, int] = {}
     survivors: list[NormalizedLead] = []
     for lead in by_email.values():
         key = person_key(lead)
         if not key:
             survivors.append(lead)
             continue
-        existing = by_person.get(key)
-        if existing is None:
-            by_person[key] = lead
+        index = person_index.get(key)
+        if index is None:
+            person_index[key] = len(survivors)
             survivors.append(lead)
             continue
 
         # Same human, two addresses. Keep the stronger, remember the other.
+        existing = survivors[index]
         winner, loser = (existing, lead)
         if _person_rank(lead) > _person_rank(existing):
             winner, loser = lead, existing
-            survivors[survivors.index(existing)] = lead
-            by_person[key] = lead
+            survivors[index] = lead
         merge_leads(winner, loser)
         if loser.email and loser.email != winner.email:
             note = f"also:{loser.email}"

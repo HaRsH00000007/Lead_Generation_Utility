@@ -13,6 +13,9 @@ then the deep crawl is gated on the answer.
 
 from __future__ import annotations
 
+import asyncio
+import time
+
 import httpx
 import pytest
 import respx
@@ -407,3 +410,104 @@ class TestProbeMany:
         assert len(results) == 2
         assert results["live-demo.com"].verdict.tier is GeoTier.EXACT_CITY
         assert results["dead-demo.com"].verdict.tier is GeoTier.UNKNOWN
+
+
+# ---------------------------------------------------------------------------
+# 11: the probe cannot wedge the run
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+class TestProbeTimeoutsAndCancellation:
+    @respx.mock
+    async def test_a_hung_company_times_out_as_unknown(self, settings_for_tests):
+        """One tarpit site must not stall the whole geo stage.
+
+        Past the per-company wall the company is recorded UNPROBED (UNKNOWN,
+        error noted) and the batch moves on - it stays deep-crawl eligible
+        under the default policy, so nothing is lost, only deferred.
+        """
+        async def hang(_request):
+            await asyncio.sleep(30)
+            return httpx.Response(200, html=NO_ADDRESS)
+
+        respx.get(url__startswith="https://hung-demo.com").mock(side_effect=hang)
+        respx.get(url__startswith="https://live-demo.com").mock(
+            return_value=httpx.Response(200, html=addressed("New York, NY 10018")))
+
+        settings = settings_for_tests.model_copy(
+            update={"geo_probe_company_timeout": 0.2})
+        config = probe_config()
+        candidates = [
+            BusinessCandidate(company_name="Hung", domain="hung-demo.com",
+                              website_url="https://hung-demo.com/"),
+            BusinessCandidate(company_name="Live", domain="live-demo.com",
+                              website_url="https://live-demo.com/"),
+        ]
+        started = time.monotonic()
+        async with Fetcher(settings, crawl_config=config) as fetcher:
+            results = await GeoProbe(fetcher, config=settings, crawl_config=config,
+                                     intent=nyc()).probe_many(candidates)
+
+        assert time.monotonic() - started < 5, "the timeout must actually fire"
+        assert results["hung-demo.com"].verdict.tier is GeoTier.UNKNOWN
+        assert results["hung-demo.com"].error == "probe_timeout"
+        assert deep_crawl_allowed(results["hung-demo.com"].verdict.tier, CrawlConfig()) is True
+        assert results["live-demo.com"].verdict.tier is GeoTier.EXACT_CITY
+
+    @respx.mock
+    async def test_probe_concurrency_follows_max_parallel_domains(
+        self, settings_for_tests
+    ):
+        """Probes parallelise like the crawl's domains, not its pages.
+
+        The old cap was min(crawl_concurrency, 8), which throttled a wide
+        probe to 8 companies however many domain slots the run had.
+        """
+        inflight = 0
+        peak = 0
+
+        async def tracked(_request):
+            nonlocal inflight, peak
+            inflight += 1
+            peak = max(peak, inflight)
+            await asyncio.sleep(0.02)
+            inflight -= 1
+            return httpx.Response(200, html=addressed("New York, NY 10018"))
+
+        respx.get(url__startswith="https://").mock(side_effect=tracked)
+        settings = settings_for_tests.model_copy(
+            update={"max_parallel_domains": 2, "crawl_concurrency": 16})
+        config = probe_config()
+        candidates = [
+            BusinessCandidate(company_name=f"F{i}", domain=f"firm{i}-demo.com",
+                              website_url=f"https://firm{i}-demo.com/")
+            for i in range(6)
+        ]
+        async with Fetcher(settings, crawl_config=config) as fetcher:
+            results = await GeoProbe(fetcher, config=settings, crawl_config=config,
+                                     intent=nyc()).probe_many(candidates)
+
+        assert len(results) == 6
+        assert peak <= 2, "concurrency must follow max_parallel_domains"
+
+    @respx.mock
+    async def test_cancellation_is_checked_between_paths_not_just_companies(
+        self, settings_for_tests
+    ):
+        """A cancelled run must not sit through a company's remaining pages."""
+        stop = False
+
+        def responder(_request):
+            nonlocal stop
+            stop = True  # the cancel lands while the first page is in flight
+            return httpx.Response(200, html=NO_ADDRESS)
+
+        respx.get(url__startswith=BASE).mock(side_effect=responder)
+        config = probe_config()
+        async with Fetcher(settings_for_tests, crawl_config=config) as fetcher:
+            probe = GeoProbe(fetcher, config=settings_for_tests,
+                             crawl_config=config, intent=nyc())
+            result = await probe.probe(DOMAIN, f"{BASE}/", should_stop=lambda: stop)
+
+        assert result.pages_fetched == 1, "the /contact and /about fetches must be skipped"
+        assert result.verdict.tier is GeoTier.UNKNOWN

@@ -42,6 +42,36 @@ other lead generation application.
 
 ---
 
+## Two ways to run it
+
+This repository now contains **two front ends over one extraction engine**:
+
+1. **The interactive tool** (`backend/app/`, `frontend/`) — the FastAPI app and
+   UI described in the rest of this document. You paste a query or URLs, watch a
+   run, and work its leads. Best for targeted, human-in-the-loop discovery.
+
+2. **The pipeline** (`backend/pipeline/`) — a queue-based, horizontally
+   scalable system built for **high-volume harvesting toward ~1M unique
+   companies/day**. It replaces the "run" with a durable work queue, enforces
+   company/contact uniqueness with database constraints (not a CSV merge), and
+   pulls candidates from a portfolio of discovery *feeders* (Common Crawl, SERP
+   APIs, the directory engine, bulk registries) instead of a fixed source
+   registry. It imports this project's extraction layer as a library and shares
+   no state with the interactive tool. **See [`backend/pipeline/README.md`](backend/pipeline/README.md).**
+
+   ```bash
+   cd backend
+   python -m pipeline.cli init
+   python -m pipeline.cli discover --queries pipeline/queries.example.json
+   python -m pipeline.cli drain          # or: work --seconds 600
+   python -m pipeline.cli status
+   python -m pipeline.cli export --contacts contacts.csv
+   ```
+
+The rest of this document describes the interactive tool.
+
+---
+
 ## What it does and does not do
 
 **In scope:** discovery, extraction, cleaning, scoring, staging, export.
@@ -791,9 +821,14 @@ generous, because the goal is maximum legitimate yield per source URL:
 | `MAX_DOMAINS_PER_RUN` | 120 | company domains crawled per run |
 | `MAX_PAGES_PER_DOMAIN` | 12 | pages fetched per company site |
 | `MAX_TOTAL_PAGES` | 900 | whole-run fetch budget |
-| `CRAWL_CONCURRENCY` | 12 | global in-flight requests |
+| `CRAWL_CONCURRENCY` | 48 | global in-flight requests |
+| `MAX_PARALLEL_DOMAINS` | 24 | company domains crawled side by side |
 | `PER_HOST_CONCURRENCY` | 2 | in-flight requests per host |
-| `REQUEST_TIMEOUT` | 20 | seconds |
+| `REQUEST_TIMEOUT` | 20 | seconds (read) |
+| `CONNECT_TIMEOUT` | 8 | seconds to open a socket |
+| `MAX_TIMEOUT_RETRIES` | 1 | retries for a timed-out request (other transient failures use `MAX_RETRIES`) |
+| `DNS_CACHE_TTL_SECONDS` | 300 | how long the SSRF guard trusts a resolved host |
+| `GEO_PROBE_COMPANY_TIMEOUT` | 45 | wall-clock ceiling for geo-probing one company |
 | `MAX_RESPONSE_SIZE` | 3000000 | bytes; larger responses are aborted |
 | `RESPECT_ROBOTS` | true | honour robots.txt |
 | `MIN_LEAD_SCORE` | 20 | leads below this are dropped (and counted) |
@@ -804,10 +839,13 @@ Any of these can be overridden per run from the UI's **Crawl settings**.
 
 Two operational notes learned from large runs:
 
-* **Leads are stored at the end of a run.** A run that is killed or times out
-  mid-crawl persists nothing, so prefer several bounded runs over one enormous
-  one. Runs of ~150-300 domains complete reliably; 500-domain runs have been
-  observed to wedge in the geo-verification stage.
+* **Leads are checkpointed per domain.** As each company site finishes, its
+  leads are deduplicated against the run so far, scored and stored in their own
+  transaction, so a run that is killed or times out keeps everything its
+  finished domains found. The end of the run only reconciles the stored rows
+  against the final merge. The geo-verification stage that used to wedge large
+  runs is bounded per company (`GEO_PROBE_COMPANY_TIMEOUT`) and reports live
+  progress.
 * **`target_leads` widens discovery**, not just the lead target: it scales
   `discovery_target_businesses` (x3) and the domain cap. A very large value
   pushes the geo stage into thousands of companies and slows a run sharply.

@@ -59,10 +59,21 @@ def score_lead(
     else:
         score += 8
         reasons.append("professional_business_domain")
-        # The address sits on the company's own domain.
+        # The address sits on the company's own domain - but only when that is
+        # independently corroborated. Directory leads have company_domain (and
+        # website) derived FROM the email itself, so "the domains match" would
+        # be a tautology worth +8; the tell is that the email was found on a
+        # page that is NOT on the claimed domain.
         if lead.company_domain and domain == registrable_domain(lead.company_domain):
-            score += 8
-            reasons.append("company_domain")
+            site = lead.company_website or lead.website
+            site_domain = registrable_domain(site) if site else ""
+            contact_domain = (
+                registrable_domain(lead.contact_page_url) if lead.contact_page_url else ""
+            )
+            mirrored = bool(contact_domain) and contact_domain != domain
+            if site_domain == domain and not mirrored:
+                score += 8
+                reasons.append("company_domain")
 
     if email_type == EmailType.PERSONAL_BUSINESS.value:
         score += 12
