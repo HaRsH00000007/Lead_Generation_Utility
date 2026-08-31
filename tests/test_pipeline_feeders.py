@@ -224,3 +224,49 @@ def test_registry_streams_once_per_run(pipeline_db, tmp_path):
     csv_file.write_text("website,name\nhttps://x.com,X\n", encoding="utf-8")
     feeder = RegistryFeeder(str(csv_file), source_label="reg")
     assert feeder.handles({"industry": "a"}) is True   # first query: yes
+
+
+# --- Common Crawl columnar -------------------------------------------------
+
+def test_columnar_surt_range_isolates_tld(pipeline_db):
+    from pipeline.feeders.common_crawl_columnar import _surt_range
+    lo, hi = _surt_range("cpa")
+    assert lo == "cpa," and hi == "cpa-"
+    # Every ".cpa" surtkey falls inside [lo, hi); a ".com" or ".cpb" does not.
+    assert lo <= "cpa,firm)/index.html" < hi
+    assert not (lo <= "com,firm)" < hi)
+    assert not (lo <= "cpb,firm)" < hi)
+
+
+def test_columnar_handles_only_tld_queries(pipeline_db):
+    from pipeline.feeders.common_crawl_columnar import CommonCrawlColumnarFeeder
+    f = CommonCrawlColumnarFeeder(query_runner=lambda lo, hi, lim: [])
+    assert f.handles({"cc_tld": "cpa"}) is True
+    assert f.handles({"surt_lo": "cpa,", "surt_hi": "cpa-"}) is True
+    assert f.handles({"pattern": "*.cpa/"}) is False
+    assert f.handles({"term": "cpa firms"}) is False
+
+
+def test_columnar_available_with_injected_runner(pipeline_db):
+    from pipeline.feeders.common_crawl_columnar import CommonCrawlColumnarFeeder
+    assert CommonCrawlColumnarFeeder(query_runner=lambda *_: []).available() is True
+
+
+async def test_columnar_emits_distinct_domains(pipeline_db):
+    from pipeline.feeders.common_crawl_columnar import CommonCrawlColumnarFeeder
+
+    captured = {}
+
+    def runner(lo, hi, limit):
+        captured["range"] = (lo, hi)
+        captured["limit"] = limit
+        return [("bowers.cpa",), ("hhm.cpa",), ("bowers.cpa",)]  # dup collapses
+
+    feeder = CommonCrawlColumnarFeeder(query_runner=runner)
+    cands = await _collect(feeder, {"cc_tld": "cpa", "industry": "accounting",
+                                    "country": "US", "limit": 500})
+    assert captured["range"] == ("cpa,", "cpa-")
+    assert captured["limit"] == 500
+    assert sorted(c.url for c in cands) == ["https://bowers.cpa/", "https://hhm.cpa/"]
+    assert all(c.source == "common_crawl_columnar" and c.country == "US"
+               for c in cands)

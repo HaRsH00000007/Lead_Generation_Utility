@@ -17,6 +17,7 @@ sources are actually configured.
 
 from .base import Feeder, FeederUnavailable
 from .common_crawl import CommonCrawlFeeder
+from .common_crawl_columnar import CommonCrawlColumnarFeeder
 from .directory import DirectoryFeeder
 from .registry import RegistryFeeder
 from .serp import SerpFeeder
@@ -25,6 +26,7 @@ __all__ = [
     "Feeder",
     "FeederUnavailable",
     "CommonCrawlFeeder",
+    "CommonCrawlColumnarFeeder",
     "SerpFeeder",
     "DirectoryFeeder",
     "RegistryFeeder",

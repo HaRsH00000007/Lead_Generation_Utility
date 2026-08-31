@@ -29,12 +29,14 @@ from .orchestrator import drain_once, run_discovery, run_workers
 def _build_feeders(spec: dict) -> list:
     """Instantiate feeders named in the config, skipping unavailable ones."""
     from .feeders import (
-        CommonCrawlFeeder, DirectoryFeeder, RegistryFeeder, SerpFeeder,
+        CommonCrawlColumnarFeeder, CommonCrawlFeeder, DirectoryFeeder,
+        RegistryFeeder, SerpFeeder,
     )
     from .feeders.base import FeederUnavailable
 
     registry = {
         "common_crawl": lambda cfg: CommonCrawlFeeder(),
+        "common_crawl_columnar": lambda cfg: CommonCrawlColumnarFeeder(),
         "serp": lambda cfg: SerpFeeder(),
         "directory": lambda cfg: DirectoryFeeder(),
         "registry": lambda cfg: RegistryFeeder(cfg["seed_file"],
