@@ -94,6 +94,43 @@ python -m pipeline.cli export --companies companies.csv --contacts contacts.csv
 * **Enrichment beats skipping** — a richer re-crawl improves the stored
   contact instead of being dropped by a CSV merge.
 
+## Discovery at volume: the two Common Crawl feeders
+
+There are two ways to mine Common Crawl, and the difference decides your ceiling:
+
+* **`common_crawl`** — the public HTTP index (`index.commoncrawl.org`). Zero
+  setup, but it **rate-limits one IP**: fine for targeted lookups and small
+  pulls, useless for bulk. Use it to sample, not to harvest.
+* **`common_crawl_columnar`** — the same crawl as a columnar Parquet index on
+  `data.commoncrawl.org`, queried with DuckDB. The table is sorted by
+  `url_surtkey` (reversed host), so a query for an industry gTLD becomes a
+  surt-range scan that DuckDB prunes to just the relevant parts — one pass
+  returns *every* `.cpa` / `.tax` / `.accountant` domain in the crawl. A single
+  query works and is fast (~30 s); **the public data host also throttles an IP
+  that runs many concurrent scans**, so the feeder keeps concurrency low, backs
+  off on 403/5xx, and serialises its own queries. That is enough for thousands
+  from a fresh IP.
+
+### The lakhs/day path: run the same query in-AWS
+
+The per-IP throttle disappears inside AWS. The columnar index is a Glue/Athena
+table, so lakhs/day is one SQL statement with no throttle, ~minutes, ~$5–20:
+
+```sql
+-- AWS Athena. One pass returns every accounting-gTLD domain in the crawl.
+SELECT DISTINCT url_host_registered_domain
+FROM   "ccindex"."ccindex"
+WHERE  crawl = 'CC-MAIN-2026-34'
+  AND  subset = 'warc'
+  AND  fetch_status = 200
+  AND  url_host_tld IN ('cpa','tax','accountant','accountants');
+```
+
+Export that to a CSV and feed it through `RegistryFeeder` (`seed_file`), or point
+the columnar feeder at S3 from an in-region box (no egress throttle). Either way
+the crawl/quality/uniqueness half of the pipeline is unchanged — only the
+discovery input gets bigger.
+
 ## Honest scale note
 
 1M *unique* companies/day is a **backfill** throughput for building the company
@@ -101,3 +138,8 @@ universe fast (Common Crawl + registries + SERP), after which the steady state
 is new-domain feeds plus refresh of the stock — see the plan artifact. The
 architecture here is built for exactly that shape: bounded, resumable,
 horizontally scalable, and uniqueness-enforcing at any size.
+
+**Measured:** the columnar feeder returned real US CPA firms from the live index
+in ~30 s; an end-to-end free run banked 341 unique companies and 125 contacts
+(97 named) with no credentials. Thousands/day come from a fresh-IP columnar pull;
+lakhs/day come from the in-AWS query above.

@@ -21,13 +21,20 @@ pulls, the same query runs server-side on AWS Athena over the identical table.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
+import time
+import urllib.error
 import urllib.request
 from typing import AsyncIterator
 
 from ..config import get_pipeline_settings
 from ..frontier import Candidate
 from .base import Feeder
+
+#: One scan at a time across all this feeder's queries in a run: the public
+#: endpoint throttles an IP that runs several bulk scans concurrently.
+_SCAN_LOCK = asyncio.Lock()
 
 _PATHS_URL = ("https://data.commoncrawl.org/crawl-data/"
               "{index}/cc-index-table.paths.gz")
@@ -75,8 +82,19 @@ class CommonCrawlColumnarFeeder(Feeder):
         if self._parts is not None:
             return self._parts
         url = _PATHS_URL.format(index=self._settings.common_crawl_index)
-        with urllib.request.urlopen(url, timeout=60) as resp:
-            listing = gzip.decompress(resp.read()).decode()
+        listing = ""
+        delay = 2.0
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(url, timeout=60) as resp:
+                    listing = gzip.decompress(resp.read()).decode()
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 429, 500, 503) and attempt < 3:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise
         self._parts = [
             _DATA_BASE + line.strip()
             for line in listing.splitlines()
@@ -91,6 +109,13 @@ class CommonCrawlColumnarFeeder(Feeder):
         con = duckdb.connect()
         con.execute("INSTALL httpfs; LOAD httpfs;")
         con.execute("SET http_timeout=180000;")
+        # The public endpoint rate-limits an IP that opens too many range
+        # requests at once, so keep concurrency low and retry transient 403/5xx
+        # rather than firing hundreds of parallel GETs. For unthrottled bulk,
+        # run this query in-AWS (Athena over the same table, or S3 same-region).
+        con.execute("SET threads=4;")
+        con.execute("SET http_retries=5;")
+        con.execute("SET http_retry_wait_ms=1000;")
         parts = self._warc_parts()
         file_list = "[" + ",".join(f"'{p}'" for p in parts) + "]"
         sql = (
@@ -122,8 +147,10 @@ class CommonCrawlColumnarFeeder(Feeder):
         country = query.get("country", "")
         limit = query.get("limit")
 
-        # DuckDB is blocking; keep the event loop free.
-        domains = await asyncio.to_thread(self._run, lo, hi, limit)
+        # DuckDB is blocking; keep the event loop free. One scan at a time
+        # (the lock) so several TLD queries in a run don't trip the IP throttle.
+        async with _SCAN_LOCK:
+            domains = await asyncio.to_thread(self._run, lo, hi, limit)
 
         batch: list[Candidate] = []
         seen: set[str] = set()
