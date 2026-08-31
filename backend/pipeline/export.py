@@ -15,6 +15,7 @@ from typing import Iterator
 from sqlalchemy import select
 
 from .db import session_scope
+from .frontier import country_is_us, is_foreign_cctld
 from .models import Company, Contact
 
 _COMPANY_COLUMNS = [
@@ -66,25 +67,47 @@ def _iter_contacts(chunk: int = 5000) -> Iterator[Contact]:
         last_id = rows[-1].id
 
 
-def export_companies(path: str) -> int:
+def _company_is_us(company) -> bool:
+    """A company counts as US when its published country normalises to US, or -
+    absent any country - it sits on a TLD that is not a foreign ccTLD (plausibly
+    US on a neutral TLD). A present non-US country never qualifies.
+    """
+    country = (company.country or "").strip()
+    if country:
+        return country_is_us(country)
+    return not is_foreign_cctld(company.domain or "")
+
+
+def _us_domains() -> set[str]:
+    """Registrable domains of every US-qualifying company, for contact scoping."""
+    return {c.domain for c in _iter_companies() if _company_is_us(c)}
+
+
+def export_companies(path: str, us_only: bool = False) -> int:
     out = Path(path)
     n = 0
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(_COMPANY_COLUMNS)
         for c in _iter_companies():
+            if us_only and not _company_is_us(c):
+                continue
             writer.writerow([_sanitize(getattr(c, col)) for col in _COMPANY_COLUMNS])
             n += 1
     return n
 
 
-def export_contacts(path: str) -> int:
+def export_contacts(path: str, us_only: bool = False) -> int:
     out = Path(path)
+    # A contact is included iff its company qualifies as US.
+    allowed = _us_domains() if us_only else None
     n = 0
     with out.open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(_CONTACT_COLUMNS)
         for c in _iter_contacts():
+            if allowed is not None and c.company_domain not in allowed:
+                continue
             writer.writerow([_sanitize(getattr(c, col)) for col in _CONTACT_COLUMNS])
             n += 1
     return n

@@ -119,10 +119,10 @@ def _cmd_status(_args) -> None:
 def _cmd_export(args) -> None:
     init_db()
     if args.companies:
-        n = export_companies(args.companies)
+        n = export_companies(args.companies, us_only=args.us_only)
         print(f"exported {n} companies -> {args.companies}")
     if args.contacts:
-        n = export_contacts(args.contacts)
+        n = export_contacts(args.contacts, us_only=args.us_only)
         print(f"exported {n} contacts -> {args.contacts}")
 
 
@@ -148,6 +148,8 @@ def main(argv: list[str] | None = None) -> None:
     p_exp = sub.add_parser("export")
     p_exp.add_argument("--companies")
     p_exp.add_argument("--contacts")
+    p_exp.add_argument("--us-only", action="store_true", dest="us_only",
+                       help="restrict output to US-published companies")
     p_exp.set_defaults(func=_cmd_export)
 
     args = parser.parse_args(argv)

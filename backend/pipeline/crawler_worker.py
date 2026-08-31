@@ -50,6 +50,7 @@ async def crawl_one(fetcher: Fetcher, task: ClaimedTask) -> dict:
     )
 
     leads: list[dict] = []
+    scored_leads: list = []
     for extraction in result.extractions:
         for lead in build_leads(
             extraction,
@@ -58,9 +59,10 @@ async def crawl_one(fetcher: Fetcher, task: ClaimedTask) -> dict:
             company_domain=domain,
         ):
             scored = apply_score(lead)
+            scored_leads.append(scored)
             leads.append(_lead_to_dict(scored, domain))
 
-    _update_company(domain, result, len(leads))
+    _update_company(domain, result, len(leads), _best_geo(scored_leads))
     return {
         "domain": domain,
         "company_name": result.company_name,
@@ -70,7 +72,27 @@ async def crawl_one(fetcher: Fetcher, task: ClaimedTask) -> dict:
     }
 
 
-def _update_company(domain: str, result, contact_count: int) -> None:
+def _best_geo(leads: list) -> dict:
+    """Best published location among a domain's leads.
+
+    A lead that names a country wins outright; otherwise the first that names a
+    city or state. This is the company's *published* location, read from the
+    crawl - not the discovery guess. Blank fields stay blank.
+    """
+    best = {"city": "", "state_region": "", "country": ""}
+    for lead in leads:
+        city = (getattr(lead, "city", "") or "").strip()
+        state = (getattr(lead, "state", "") or "").strip()
+        country = (getattr(lead, "country", "") or "").strip()
+        if country:
+            return {"city": city, "state_region": state, "country": country}
+        if not (best["city"] or best["state_region"]) and (city or state):
+            best = {"city": city, "state_region": state, "country": ""}
+    return best
+
+
+def _update_company(domain: str, result, contact_count: int,
+                    geo: dict | None = None) -> None:
     with session_scope() as s:
         company = s.scalar(select(Company).where(Company.domain == domain))
         if company is None:
@@ -78,6 +100,15 @@ def _update_company(domain: str, result, contact_count: int) -> None:
         company.pages_crawled = (company.pages_crawled or 0) + result.pages_fetched
         if result.company_name and not company.name:
             company.name = result.company_name
+        # Published geography from the crawl fills blanks only; a non-blank
+        # discovery value is never overwritten with a blank.
+        if geo:
+            if geo.get("city") and not company.city:
+                company.city = geo["city"]
+            if geo.get("state_region") and not company.state_region:
+                company.state_region = geo["state_region"]
+            if geo.get("country") and not company.country:
+                company.country = geo["country"]
         if result.status in _BLOCKED:
             company.state = CompanyState.BLOCKED.value
             company.last_error = result.status.value

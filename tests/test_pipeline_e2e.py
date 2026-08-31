@@ -57,6 +57,11 @@ async def test_full_pass_crawls_stores_reports_exports(pipeline_db, mocked_firm,
         assert company.state == CompanyState.CRAWLED.value
         assert company.crawled_at is not None
         assert company.pages_crawled > 0
+        # Published geography is populated from the crawled leads, not the
+        # (empty) discovery guess.
+        assert company.city == "Chicago"
+        assert company.state_region == "IL"
+        assert company.country == "US"
 
         emails = set(s.scalars(select(Contact.email)).all())
         db_contacts = int(s.scalar(select(func.count()).select_from(Contact)))
@@ -95,6 +100,10 @@ async def test_full_pass_crawls_stores_reports_exports(pipeline_db, mocked_firm,
     # Company export is self-consistent too.
     comp_out = tmp_path / "companies.csv"
     assert export.export_companies(str(comp_out)) == 1
+
+    # us_only keeps this US-published company and its contacts.
+    assert export.export_companies(str(tmp_path / "us_companies.csv"), us_only=True) == 1
+    assert export.export_contacts(str(tmp_path / "us_contacts.csv"), us_only=True) == db_contacts
 
 
 async def test_dead_domain_ends_failed_without_crashing(pipeline_db, tmp_path):

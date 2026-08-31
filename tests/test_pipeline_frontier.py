@@ -134,3 +134,52 @@ def test_universe_size_counts_distinct_companies(pipeline_db):
         _cand("https://initech.io"),
     ])
     assert frontier.universe_size() == 3
+
+
+def test_us_only_rejects_foreign_cctld_at_admit(pipeline_db):
+    from pipeline import frontier
+    from pipeline.config import get_pipeline_settings
+    from pipeline.queue import depth
+
+    get_pipeline_settings().us_only = True
+    res = frontier.admit([
+        _cand("https://acme.de"),            # bare foreign ccTLD
+        _cand("https://firm.co.uk"),         # multi-label foreign ccTLD
+        _cand("https://legal.com.au"),
+        _cand("https://us-firm.com"),        # neutral TLD passes
+        _cand("https://cpa-firm.cpa"),       # industry gTLD passes
+    ])
+    assert res.rejected == 3
+    assert res.accepted == 2
+    assert frontier.universe_size() == 2
+    # Rejected candidates never cost a crawl task.
+    assert depth("crawl") == 2
+
+
+def test_foreign_cctld_admitted_normally_when_us_only_off(pipeline_db):
+    from pipeline import frontier
+    # Default settings (us_only False): the same foreign domains are admitted.
+    res = frontier.admit([
+        _cand("https://acme.de"),
+        _cand("https://firm.co.uk"),
+        _cand("https://legal.com.au"),
+    ])
+    assert res.rejected == 0
+    assert res.accepted == 3
+    assert frontier.universe_size() == 3
+
+
+def test_us_only_rejects_non_us_candidate_country(pipeline_db):
+    from pipeline import frontier
+    from pipeline.config import get_pipeline_settings
+
+    get_pipeline_settings().us_only = True
+    res = frontier.admit([
+        _cand("https://neutral-a.com", country="GB"),          # ISO code
+        _cand("https://neutral-b.com", country="Germany"),     # spelled out
+        _cand("https://neutral-c.com", country="US"),          # kept
+        _cand("https://neutral-d.com", country=""),            # unknown -> kept
+    ])
+    assert res.rejected == 2
+    assert res.accepted == 2
+    assert frontier.universe_size() == 2

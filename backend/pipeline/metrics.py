@@ -12,6 +12,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 
 from .db import session_scope
+from .frontier import country_is_us
 from .models import Company, CompanyState, Contact, SourceStat, Task, TaskState, utcnow
 
 
@@ -41,6 +42,18 @@ def snapshot() -> dict:
         mx_ok = int(s.scalar(
             select(func.count()).select_from(Contact).where(Contact.verification == "MX_OK")
         ) or 0)
+        # Published-country split: the top slice by count, plus the US total
+        # called out so `status` shows the US vs non-US balance at a glance.
+        country_rows = s.execute(
+            select(Company.country, func.count())
+            .group_by(Company.country)
+            .order_by(func.count().desc())
+        ).all()
+        country_counts = {(country or ""): int(cnt) for country, cnt in country_rows}
+        companies_by_country = dict(
+            sorted(country_counts.items(), key=lambda kv: kv[1], reverse=True)[:12]
+        )
+        us_companies = sum(n for c, n in country_counts.items() if country_is_us(c))
         queues = {
             topic: {
                 st: int(s.scalar(
@@ -60,6 +73,8 @@ def snapshot() -> dict:
         "total_contacts": total_contacts,
         "named_contacts": named_contacts,
         "mx_verified": mx_ok,
+        "companies_by_country": companies_by_country,
+        "us_companies": us_companies,
         "queues": queues,
     }
 

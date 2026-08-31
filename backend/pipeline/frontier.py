@@ -22,12 +22,39 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.constants import NON_COMPANY_DOMAINS, SOCIAL_DOMAINS
+from app.discovery.address import normalize_country
 from app.scraper.validators import is_safe_url, registrable_domain
 
 from .config import get_pipeline_settings
 from .db import session_scope
 from .models import Company, CompanyState, SourceStat, utcnow
 from .queue import enqueue
+
+#: Country-code TLD suffixes that mark a registrable domain as clearly non-US,
+#: both bare (``.de``) and multi-label (``.co.uk``). US-neutral TLDs are absent
+#: on purpose: ``.com/.net/.org/.us/.info/.biz`` and the industry gTLDs
+#: (``.cpa/.tax/.law/.legal`` ...) are not listed, so they pass. ``.co`` is
+#: also absent - US firms use it heavily. Membership is default-pass: a suffix
+#: is rejected only when it appears here, never inferred.
+FOREIGN_CCTLD_SUFFIXES: frozenset[str] = frozenset({
+    # bare country-code TLDs
+    "de", "fr", "cl", "jp", "cn", "au", "uk", "ca", "in", "nz", "za", "br",
+    "mx", "es", "it", "nl", "se", "no", "ie", "il", "ch", "at", "be", "dk",
+    "fi", "pt", "gr", "pl", "ru", "kr", "sg", "hk", "ae", "sk", "cy", "lu",
+    "ec", "gt", "ph", "my", "id", "th", "vn", "tr", "ar", "co.za",
+    # multi-label suffixes (kept explicit even where the bare ccTLD subsumes
+    # them, so the operator can read the intent)
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+    "co.nz", "co.il", "com.cy", "com.ec", "or.jp", "co.jp", "ne.jp",
+    "com.br", "com.mx", "co.in", "com.sg", "com.hk", "co.kr", "com.my",
+    "com.ar", "com.tr",
+})
+
+#: Spellings that mean "United States" in a feeder-supplied country field.
+_US_COUNTRY_TOKENS: frozenset[str] = frozenset({
+    "us", "usa", "u.s", "u.s.a", "united states",
+    "united states of america", "america",
+})
 
 
 @dataclass
@@ -91,6 +118,59 @@ def _is_crawlable(domain: str, url: str) -> bool:
     return True
 
 
+def is_foreign_cctld(domain: str) -> bool:
+    """True when the registrable domain ends in a clearly non-US ccTLD suffix."""
+    d = (domain or "").lower()
+    for suffix in FOREIGN_CCTLD_SUFFIXES:
+        if d == suffix or d.endswith("." + suffix):
+            return True
+    return False
+
+
+def country_is_us(country: str) -> bool:
+    """True only when the text positively names the United States."""
+    text = (country or "").strip().lower().rstrip(".")
+    if not text:
+        return False
+    if text in _US_COUNTRY_TOKENS:
+        return True
+    return normalize_country(country) == "US"
+
+
+def country_is_foreign(country: str) -> bool:
+    """True only when the value positively names a country other than the US.
+
+    Blank, US spellings and unrecognisable text are NOT foreign: us_only rejects
+    on a clear non-US signal, never on absence of evidence.
+    """
+    text = (country or "").strip()
+    if not text:
+        return False
+    lowered = text.lower().rstrip(".")
+    if lowered in _US_COUNTRY_TOKENS:
+        return False
+    code = normalize_country(text)
+    if code:
+        return code != "US"
+    # Bare ISO-3166 alpha-2 that normalize_country does not carry ("GB", "DE"):
+    # a two-letter code is a country signal; "US" is the only US form.
+    if len(lowered) == 2 and lowered.isalpha():
+        return lowered != "us"
+    return False
+
+
+def _reject_under_us_only(domain: str, country: str) -> bool:
+    """Cheap us_only pre-filter, NOT a guarantee.
+
+    It only reads the registrable domain's ccTLD and the feeder-supplied country
+    - both free, before any crawl is spent. Neutral TLDs and unknown countries
+    pass; the authoritative location comes from the crawled address (see
+    ``crawler_worker._update_company``) and final geography filtering happens at
+    export.
+    """
+    return is_foreign_cctld(domain) or country_is_foreign(country)
+
+
 def admit(candidates: list[Candidate]) -> AdmitResult:
     """Bring a batch of raw candidates into the company universe."""
     result = AdmitResult()
@@ -105,6 +185,10 @@ def admit(candidates: list[Candidate]) -> AdmitResult:
         per_source[cand.source] = per_source.get(cand.source, 0) + 1
         domain = canonical_domain(cand.url)
         if not _is_crawlable(domain, cand.url):
+            result.rejected += 1
+            continue
+        # us_only refuses clearly-foreign candidates before they cost a crawl.
+        if settings.us_only and _reject_under_us_only(domain, cand.country):
             result.rejected += 1
             continue
         by_domain.setdefault(domain, cand)

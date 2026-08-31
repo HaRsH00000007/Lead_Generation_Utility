@@ -50,6 +50,12 @@ class PipelineSettings(BaseSettings):
     mx_cache_ttl_seconds: float = 86400.0
     min_contact_score: int = 0        #: contacts below are stored flagged, never dropped
 
+    #: US-only precision mode. When true the frontier refuses companies on
+    #: clearly-foreign country-code TLDs (a cheap pre-filter, not a guarantee)
+    #: and exports default to US-published companies. When false, behaviour is
+    #: unchanged. Authoritative geography still comes from the crawled address.
+    us_only: bool = False
+
     # Feeder credentials / endpoints (all optional; a feeder without its
     # credentials reports itself unavailable rather than failing).
     dataforseo_login: str = ""
