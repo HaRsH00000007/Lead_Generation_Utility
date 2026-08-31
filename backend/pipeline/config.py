@@ -55,7 +55,7 @@ class PipelineSettings(BaseSettings):
     dataforseo_login: str = ""
     dataforseo_password: str = ""
     serp_endpoint: str = "https://api.dataforseo.com/v3/serp/google/organic/live/advanced"
-    common_crawl_index: str = "CC-MAIN-2026-26"
+    common_crawl_index: str = "CC-MAIN-2026-34"
     common_crawl_base: str = "https://index.commoncrawl.org"
 
     #: Domains never worth crawling as companies (platforms, social, CDNs).

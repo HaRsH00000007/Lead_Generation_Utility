@@ -26,6 +26,17 @@ class Feeder(abc.ABC):
     def available(self) -> bool:
         """Whether this feeder can actually run right now."""
 
+    def handles(self, query: dict) -> bool:
+        """Whether this query is shaped for this feeder.
+
+        Discovery runs every feeder over every query, so a feeder must decline
+        queries meant for another kind - a URL ``pattern`` belongs to an index
+        feeder, a ``term``/``location`` cell to a search/directory feeder.
+        Feeding the wrong shape wastes a request (an empty Common Crawl pattern
+        fetches the whole index) or hangs. The default accepts everything.
+        """
+        return True
+
     @abc.abstractmethod
     async def candidates(self, query: dict) -> AsyncIterator[list[Candidate]]:
         """Yield batches of candidates for one discovery request.

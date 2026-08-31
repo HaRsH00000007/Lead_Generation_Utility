@@ -123,3 +123,39 @@ async def test_drain_once_is_idempotent_on_empty_queue(pipeline_db):
     from pipeline.orchestrator import drain_once
     result = await drain_once()
     assert result == {"crawled": 0, "stored": 0}
+
+
+async def test_run_discovery_routes_queries_to_matching_feeders(pipeline_db):
+    """A pattern query goes only to the index feeder, a term query only to the
+    directory feeder - no feeder is handed a shape it cannot use."""
+    from pipeline.feeders.base import Feeder
+    from pipeline.frontier import Candidate
+    from pipeline.orchestrator import run_discovery
+
+    class _RecordingFeeder(Feeder):
+        def __init__(self, name, wants):
+            self.name = name
+            self._wants = wants
+            self.seen = []
+
+        def available(self):
+            return True
+
+        def handles(self, query):
+            return self._wants in query
+
+        async def candidates(self, query):
+            self.seen.append(query)
+            yield [Candidate(url=f"https://{self.name}-{len(self.seen)}.com/",
+                             source=self.name)]
+
+    index = _RecordingFeeder("index_like", "pattern")
+    directory = _RecordingFeeder("directory_like", "term")
+    queries = [{"pattern": "*.cpa/"}, {"term": "cpa firms", "location": "NYC"}]
+
+    await run_discovery([index, directory], queries)
+
+    assert [q.get("pattern") for q in index.seen] == ["*.cpa/"]
+    assert index.seen and all("term" not in q for q in index.seen)
+    assert [q.get("term") for q in directory.seen] == ["cpa firms"]
+    assert directory.seen and all("pattern" not in q for q in directory.seen)

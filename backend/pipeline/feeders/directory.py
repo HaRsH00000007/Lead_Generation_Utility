@@ -33,6 +33,10 @@ class DirectoryFeeder(Feeder):
     def available(self) -> bool:
         return True
 
+    def handles(self, query: dict) -> bool:
+        # Drives the legacy discovery engine from a search term, not a pattern.
+        return bool(query.get("term") or query.get("query"))
+
     def _build_engine(self, fetcher: Fetcher, intent) -> DiscoveryEngine:
         if self._engine_factory is not None:
             return self._engine_factory(fetcher, intent)

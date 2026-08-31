@@ -44,6 +44,10 @@ class SerpFeeder(Feeder):
         return bool(self._settings.dataforseo_login and
                     self._settings.dataforseo_password)
 
+    def handles(self, query: dict) -> bool:
+        # A search cell needs a term; a URL pattern is not for SERP.
+        return bool(query.get("term"))
+
     def _auth_header(self) -> str:
         raw = f"{self._settings.dataforseo_login}:{self._settings.dataforseo_password}"
         return "Basic " + base64.b64encode(raw.encode()).decode()

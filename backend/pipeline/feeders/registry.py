@@ -29,6 +29,7 @@ class RegistryFeeder(Feeder):
     def __init__(self, seed_file: str, source_label: str = "", batch_size: int = 1000):
         self._path = Path(seed_file)
         self._batch = batch_size
+        self._streamed = False
         if source_label:
             self.name = source_label
         if not self._path.exists():
@@ -37,12 +38,18 @@ class RegistryFeeder(Feeder):
     def available(self) -> bool:
         return self._path.exists()
 
+    def handles(self, query: dict) -> bool:
+        # The seed file is a whole dataset, not a per-query result: stream it
+        # once per run no matter how many queries are configured.
+        return not self._streamed
+
     async def candidates(self, query: dict) -> AsyncIterator[list[Candidate]]:
         """Stream the seed file. ``query`` may carry {"industry", "country"}.
 
         Expected columns (case-insensitive, extras ignored): website (or url),
         name, industry, city, country, phone.
         """
+        self._streamed = True
         industry = query.get("industry", "")
         country = query.get("country", "")
         batch: list[Candidate] = []

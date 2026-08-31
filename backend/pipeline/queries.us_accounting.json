@@ -1,0 +1,18 @@
+{
+  "_comment": "US accounting discovery, free feeders only. Common Crawl mines the accounting-specific gTLDs (.cpa, .tax, .accountant, .accountants are restricted/industry TLDs, so effectively every domain is an accounting or tax firm) plus generic accounting-path patterns; the directory feeder runs the legacy source registry over US accounting terms across major metros. No credentials required. Enable the SERP feeder later with PIPELINE_DATAFORSEO_LOGIN/_PASSWORD.",
+
+  "feeders": [
+    { "name": "common_crawl" },
+    { "name": "directory" }
+  ],
+
+  "queries": [
+    { "pattern": "*.cpa/",         "industry": "accounting", "country": "US", "limit": 5000 },
+    { "pattern": "*.tax/",         "industry": "accounting", "country": "US", "limit": 5000 },
+    { "pattern": "*.accountant/",  "industry": "accounting", "country": "US", "limit": 3000 },
+    { "pattern": "*.accountants/", "industry": "accounting", "country": "US", "limit": 3000 },
+
+    { "term": "accounting firms",     "location": "New York",      "industry": "accounting" },
+    { "term": "CPA firms",            "location": "Chicago",       "industry": "accounting" }
+  ]
+}

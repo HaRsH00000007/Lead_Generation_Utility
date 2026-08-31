@@ -50,7 +50,12 @@ async def run_discovery(feeders: list[Feeder], queries: list[dict]) -> AdmitResu
         except Exception as exc:
             logger.warning("feeder=%s query=%s failed: %s", feeder.name, query, exc)
 
-    await asyncio.gather(*(drive(f, q) for f in live for q in queries))
+    # Route each query only to feeders shaped for it: a URL pattern goes to the
+    # index feeders, a term/location cell to the search/directory feeders.
+    # Without this, every feeder receives every query and wastes a request (or
+    # hangs) on the shapes meant for another feeder.
+    pairs = [(f, q) for f in live for q in queries if f.handles(q)]
+    await asyncio.gather(*(drive(f, q) for f, q in pairs))
     return total
 
 

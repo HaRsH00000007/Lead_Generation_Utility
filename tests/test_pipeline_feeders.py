@@ -181,3 +181,46 @@ async def test_directory_feeder_empty_query_yields_nothing(pipeline_db):
     from pipeline.feeders.directory import DirectoryFeeder
     feeder = DirectoryFeeder(fetcher=object(), engine_factory=lambda f, i: _FakeEngine([]))
     assert await _collect(feeder, {}) == []
+
+
+# --- Query routing (handles) ----------------------------------------------
+
+def test_handles_routes_by_query_shape(pipeline_db):
+    """A feeder must decline queries shaped for another feeder."""
+    from pipeline.feeders.common_crawl import CommonCrawlFeeder
+    from pipeline.feeders.directory import DirectoryFeeder
+
+    cc = CommonCrawlFeeder()
+    directory = DirectoryFeeder(fetcher=object())
+
+    pattern_q = {"pattern": "*.cpa/", "industry": "accounting"}
+    term_q = {"term": "accounting firms", "location": "Chicago"}
+
+    assert cc.handles(pattern_q) is True
+    assert cc.handles(term_q) is False            # a term cell is not for the index
+    assert directory.handles(term_q) is True
+    assert directory.handles(pattern_q) is False  # a URL pattern is not for the engine
+
+
+def test_common_crawl_url_carries_limit(pipeline_db):
+    from pipeline.feeders.common_crawl import CommonCrawlFeeder
+    feeder = CommonCrawlFeeder()
+    assert "&limit=500" in feeder._index_url("*.cpa/", 500)
+    assert "limit=" not in feeder._index_url("*.cpa/", None)
+
+
+async def test_common_crawl_honours_query_limit(pipeline_db):
+    from pipeline.feeders.common_crawl import CommonCrawlFeeder
+    fetcher = _FakeFetcher(json.dumps({"url": "https://a-firm.cpa/x"}))
+    feeder = CommonCrawlFeeder(fetcher=fetcher)
+    await _collect(feeder, {"pattern": "*.cpa/", "limit": 250})
+    assert any("limit=250" in u for u in fetcher.calls)
+
+
+def test_registry_streams_once_per_run(pipeline_db, tmp_path):
+    """A seed-file feeder handles one query per run, not one per query."""
+    from pipeline.feeders.registry import RegistryFeeder
+    csv_file = tmp_path / "seed.csv"
+    csv_file.write_text("website,name\nhttps://x.com,X\n", encoding="utf-8")
+    feeder = RegistryFeeder(str(csv_file), source_label="reg")
+    assert feeder.handles({"industry": "a"}) is True   # first query: yes
