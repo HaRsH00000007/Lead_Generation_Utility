@@ -78,28 +78,43 @@ class CommonCrawlColumnarFeeder(Feeder):
         # or a search term.
         return bool(query.get("cc_tld") or query.get("surt_lo"))
 
-    def _warc_parts(self) -> list[str]:
-        if self._parts is not None:
-            return self._parts
-        url = _PATHS_URL.format(index=self._settings.common_crawl_index)
-        listing = ""
+    def _indexes(self) -> list[str]:
+        raw = self._settings.common_crawl_indexes.strip()
+        if raw:
+            return [i.strip() for i in raw.split(",") if i.strip()]
+        return [self._settings.common_crawl_index]
+
+    def _fetch_paths(self, index: str) -> str:
+        url = _PATHS_URL.format(index=index)
         delay = 2.0
         for attempt in range(4):
             try:
                 with urllib.request.urlopen(url, timeout=60) as resp:
-                    listing = gzip.decompress(resp.read()).decode()
-                break
+                    return gzip.decompress(resp.read()).decode()
             except urllib.error.HTTPError as exc:
                 if exc.code in (403, 429, 500, 503) and attempt < 3:
                     time.sleep(delay)
                     delay *= 2
                     continue
                 raise
-        self._parts = [
-            _DATA_BASE + line.strip()
-            for line in listing.splitlines()
-            if "subset=warc" in line and line.strip().endswith(".parquet")
-        ]
+        return ""
+
+    def _warc_parts(self) -> list[str]:
+        if self._parts is not None:
+            return self._parts
+        # Union the warc parts across every configured monthly crawl. The
+        # surt-range predicate prunes each month's parts, so unioning months
+        # widens coverage (a firm missing one month, present another) without
+        # scanning whole crawls.
+        parts: list[str] = []
+        for index in self._indexes():
+            listing = self._fetch_paths(index)
+            parts.extend(
+                _DATA_BASE + line.strip()
+                for line in listing.splitlines()
+                if "subset=warc" in line and line.strip().endswith(".parquet")
+            )
+        self._parts = parts
         return self._parts
 
     def _run(self, lo: str, hi: str, limit: int | None) -> list[str]:

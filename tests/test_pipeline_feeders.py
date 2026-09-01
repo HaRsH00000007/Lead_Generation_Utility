@@ -270,3 +270,26 @@ async def test_columnar_emits_distinct_domains(pipeline_db):
     assert sorted(c.url for c in cands) == ["https://bowers.cpa/", "https://hhm.cpa/"]
     assert all(c.source == "common_crawl_columnar" and c.country == "US"
                for c in cands)
+
+
+def test_columnar_unions_multiple_indexes(pipeline_db, monkeypatch):
+    """With several crawls configured, the feeder scans all their parts."""
+    from pipeline.config import get_pipeline_settings
+    from pipeline.feeders.common_crawl_columnar import CommonCrawlColumnarFeeder
+
+    get_pipeline_settings.cache_clear()
+    monkeypatch.setenv("PIPELINE_COMMON_CRAWL_INDEXES", "CC-MAIN-A,CC-MAIN-B")
+    get_pipeline_settings.cache_clear()
+
+    feeder = CommonCrawlColumnarFeeder(query_runner=lambda *_: [])
+    assert feeder._indexes() == ["CC-MAIN-A", "CC-MAIN-B"]
+
+    seen = []
+    feeder._fetch_paths = lambda idx: (
+        f"cc-index/table/cc-main/warc/crawl={idx}/subset=warc/part-0.parquet\n"
+    )
+    parts = feeder._warc_parts()
+    assert len(parts) == 2  # one part fetched per configured index
+    assert any("CC-MAIN-A" in p for p in parts)
+    assert any("CC-MAIN-B" in p for p in parts)
+    get_pipeline_settings.cache_clear()

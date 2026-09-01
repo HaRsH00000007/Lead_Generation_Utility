@@ -111,6 +111,30 @@ There are two ways to mine Common Crawl, and the difference decides your ceiling
   off on 403/5xx, and serialises its own queries. That is enough for thousands
   from a fresh IP.
 
+### The Google-query path (SERP by parameters)
+
+To drive discovery by Google searches — millions of `<service> <place>` queries,
+each returning its listed sites — you do **not** scrape Google (it blocks that;
+we never fetch it). You buy the results from a SERP API and feed them to
+`SerpFeeder` (set `PIPELINE_DATAFORSEO_LOGIN` / `PIPELINE_DATAFORSEO_PASSWORD`).
+
+A single Google query caps at ~100 results, so breadth comes from the *number*
+of queries. `pipeline.query_matrix` builds them from parameters — the cartesian
+product of service terms × places × modifiers:
+
+```bash
+# tens of thousands of queries from the starter US cities
+python -m pipeline.query_matrix --out serp_queries.json
+# millions: pass the full US ZIP/city list (one per line)
+python -m pipeline.query_matrix --places-file us_zips.txt --out serp_queries.json
+python -m pipeline.cli discover --queries serp_queries.json   # needs a SERP key
+```
+
+Each query costs one SERP search (~$0.50–$3 per 1,000). The results dedupe to
+unique domains, which the crawl/quality half turns into contacts unchanged.
+Common Crawl (below) returns similar domains for free; use SERP when you
+specifically want Google's ranked results for each query.
+
 ### The lakhs/day path: run the same query in-AWS
 
 The per-IP throttle disappears inside AWS. The columnar index is a Glue/Athena

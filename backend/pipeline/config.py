@@ -63,6 +63,11 @@ class PipelineSettings(BaseSettings):
     serp_endpoint: str = "https://api.dataforseo.com/v3/serp/google/organic/live/advanced"
     common_crawl_index: str = "CC-MAIN-2026-34"
     common_crawl_base: str = "https://index.commoncrawl.org"
+    #: Optional comma-separated list of monthly crawls the columnar feeder
+    #: unions over. Each month is a fresh snapshot, so a firm missing from one
+    #: often appears in another; the frontier dedups by domain across them.
+    #: Blank = just `common_crawl_index`.
+    common_crawl_indexes: str = ""
 
     #: Domains never worth crawling as companies (platforms, social, CDNs).
     #: Extends the extraction layer's own aggregator lists.
