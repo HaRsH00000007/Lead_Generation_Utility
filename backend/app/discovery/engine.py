@@ -234,7 +234,21 @@ class DiscoveryEngine:
                 if on_progress is not None:
                     await _call(on_progress, outcome.stats)
 
-        await asyncio.gather(*(run_task(task) for task in outcome.tasks), return_exceptions=True)
+        # ``return_exceptions=True`` keeps one broken task from cancelling the
+        # rest, but the exceptions it collects must not vanish: each one is a
+        # source that produced nothing, and the operator needs to see which
+        # and why.
+        results = await asyncio.gather(
+            *(run_task(task) for task in outcome.tasks), return_exceptions=True
+        )
+        for task, task_result in zip(outcome.tasks, results):
+            if isinstance(task_result, BaseException):
+                logger.error(
+                    "discovery.task_failed source=%s url=%s error=%s: %s",
+                    task.source_name, task.url,
+                    type(task_result).__name__, task_result,
+                )
+                outcome.stats.failed_sources += 1
 
         businesses = list(found.values())
         if should_stop is None or not should_stop():

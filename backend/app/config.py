@@ -38,13 +38,27 @@ class Settings(BaseSettings):
     max_total_pages: int = 900
 
     # Networking
-    crawl_concurrency: int = 12
+    crawl_concurrency: int = 48
     per_host_concurrency: int = 2
     request_timeout: float = 20.0
+    #: Separate, shorter connect timeout: a host that cannot even open a
+    #: socket in this window will not do so given the full read timeout.
+    connect_timeout: float = 8.0
     max_response_size: int = 3_000_000
     max_retries: int = 2
+    #: Timeouts get at most this many retries (a 20s timeout rarely recovers
+    #: after a 1.5s backoff, and each retry holds a concurrency slot).
+    max_timeout_retries: int = 1
     retry_backoff_seconds: float = 1.5
     per_host_delay_seconds: float = 0.35
+    #: Seconds a resolved hostname is trusted before the SSRF guard resolves
+    #: it again. Resolution is async and cached; 0 disables the cache.
+    dns_cache_ttl_seconds: float = 300.0
+    #: Company domains crawled in parallel. Politeness is enforced per host,
+    #: so distinct domains can safely crawl side by side.
+    max_parallel_domains: int = 24
+    #: Hard wall-clock ceiling for geo-probing one company (all paths).
+    geo_probe_company_timeout: float = 45.0
     user_agent: str = (
         "LeadGenBot/1.0 (+https://example.com/bot; contact=ops@example.com)"
     )

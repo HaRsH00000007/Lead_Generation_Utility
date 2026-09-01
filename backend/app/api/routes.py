@@ -397,8 +397,14 @@ async def cancel_job(job_id: str, session: Session = Depends(get_session)) -> Jo
 @router.delete("/jobs/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_job(job_id: str, session: Session = Depends(get_session)) -> Response:
     job = _job_or_404(session, job_id)
-    if job.status == JobStatus.RUNNING.value:
+    if job.status in (JobStatus.PENDING.value, JobStatus.RUNNING.value):
+        # Stop the pipeline and wait for it to unwind BEFORE the row goes:
+        # deleting under a live run leaves it writing to a job that no longer
+        # exists (and previously surfaced as a spurious PIPELINE_ERROR).
         await job_service.cancel_job(job_id)
+        await job_service.stop_job(job_id)
+        session.expire_all()
+        job = _job_or_404(session, job_id)
     session.delete(job)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

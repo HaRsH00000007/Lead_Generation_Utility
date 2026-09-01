@@ -368,7 +368,9 @@ class ProfileResolver:
         if not pending:
             return results
 
-        slots = asyncio.Semaphore(max(1, min(self.config.crawl_concurrency, 6)))
+        # Profiles mostly live on one directory host, so the per-host limits
+        # are the real bound; this slot count only spreads multi-source runs.
+        slots = asyncio.Semaphore(max(1, min(self.config.max_parallel_domains, 16)))
         lock = asyncio.Lock()
         to_cache: list[dict] = []
 
@@ -376,13 +378,30 @@ class ProfileResolver:
             async with slots:
                 if should_stop is not None and should_stop():
                     return
-                resolved = await self.resolve_profile(
-                    candidate.profile_url,
-                    company_name=candidate.company_name,
-                    source_name=candidate.source_name,
-                    source_url=candidate.source_url,
-                )
-                apply_to_candidate(candidate, resolved)
+                try:
+                    resolved = await self.resolve_profile(
+                        candidate.profile_url,
+                        company_name=candidate.company_name,
+                        source_name=candidate.source_name,
+                        source_url=candidate.source_url,
+                    )
+                    apply_to_candidate(candidate, resolved)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    # A crashing worker must surface as a FAILED profile, not
+                    # vanish from the accounting.
+                    logger.warning(
+                        "profile.resolve_crashed url=%s error=%s: %s",
+                        candidate.profile_url, type(exc).__name__, exc,
+                    )
+                    resolved = ResolvedProfile(
+                        profile_url=candidate.profile_url,
+                        company_name=candidate.company_name,
+                        source_name=candidate.source_name,
+                        source_url=candidate.source_url,
+                        error="RESOLVER_ERROR",
+                    )
                 async with lock:
                     results.append(resolved)
                     if self.use_cache:

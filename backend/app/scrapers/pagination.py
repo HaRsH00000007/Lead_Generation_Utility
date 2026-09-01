@@ -77,11 +77,17 @@ def is_paginated(url: str) -> bool:
     return page_number_of(url) is not None or offset_of(url) is not None
 
 
-def with_page(url: str, number: int) -> str:
+def with_page(url: str, number: int, *, offset_step: int | None = None) -> str:
     """The same URL pointing at a different page number.
 
     Returns '' when the URL carries no page marker to change - the caller must
     not guess a pagination scheme the site never demonstrated.
+
+    ``offset_step`` is the proven records-per-page for offset-based URLs,
+    measured as the difference between two observed offsets. Without it the
+    template's own offset is read as one page's worth - correct only when the
+    template is page 2 - and a template at offset 0 yields nothing at all,
+    because a zero step would generate the same URL forever.
     """
     if number < 1:
         return ""
@@ -98,12 +104,16 @@ def with_page(url: str, number: int) -> str:
             pairs[index] = (key, str(number))
             return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), ""))
 
-    # Offset-based: step by the size implied by page 1 -> page 2.
+    # Offset-based: step by the proven size, falling back to the size implied
+    # by reading the template as page 2. The fallback is a documented guess -
+    # a template at "?start=40" that is really page 3 makes every synthesised
+    # offset twice too large - which is why callers that have seen two offset
+    # links pass the measured ``offset_step`` instead.
     found = offset_of(url)
     if found:
         key, current = found
-        step = current if current else 0
-        if step:
+        step = offset_step if offset_step else (current if current else 0)
+        if step > 0:
             for index, (name, value) in enumerate(pairs):
                 if name.lower() == key:
                     pairs[index] = (name, str(step * (number - 1)))
@@ -123,8 +133,20 @@ def discover_pagination(
     Only forward pages are returned: a "page 2" link found while sitting on
     page 5 is a backward jump we have already covered.
     """
+    ordered, _ = _discover(page, base_url, limit=limit, same_domain_only=same_domain_only)
+    return ordered
+
+
+def _discover(
+    page: ParsedPage,
+    base_url: str,
+    *,
+    limit: int,
+    same_domain_only: bool,
+) -> tuple[list[str], int | None]:
+    """(next-page URLs, last page number when a "last" link declared one)."""
     if limit <= 0:
-        return []
+        return [], None
 
     base_domain = domain_of(base_url)
     current = page_number_of(base_url) or 1
@@ -132,6 +154,7 @@ def discover_pagination(
 
     explicit: list[str] = []   # rel=next / "Next" text - highest confidence
     numbered: list[tuple[int, str]] = []
+    known_last: int | None = None   # the total page count, when a "Last" link states it
 
     for raw in page.links():
         url = normalize_url(raw.href, base_url)
@@ -157,6 +180,7 @@ def discover_pagination(
         if anchor in LAST_TEXT and number and number > current:
             seen.add(key)
             numbered.append((number, url))
+            known_last = max(known_last or 0, number)
             continue
 
         # A bare number that is also a page number on this same URL shape.
@@ -166,7 +190,7 @@ def discover_pagination(
 
     numbered.sort(key=lambda item: item[0])
     ordered = explicit + [url for _, url in numbered]
-    return ordered[:limit]
+    return ordered[:limit], known_last
 
 
 def synthesize_pagination(
@@ -175,12 +199,14 @@ def synthesize_pagination(
     start: int = 2,
     count: int = 8,
     known_last: int | None = None,
+    offset_step: int | None = None,
 ) -> list[str]:
     """Generate page URLs arithmetically from a proven paginated URL.
 
     ``template_url`` must already contain a page marker - typically the "next"
     link the site gave us. Returns [] otherwise, so an unpaginated URL can
-    never be turned into a fabricated page sequence.
+    never be turned into a fabricated page sequence. ``known_last`` caps the
+    range: pages past the end the site declared are never generated.
     """
     if count <= 0 or not is_paginated(template_url):
         return []
@@ -189,10 +215,23 @@ def synthesize_pagination(
         last = min(last, known_last)
     out: list[str] = []
     for number in range(start, last + 1):
-        url = with_page(template_url, number)
+        url = with_page(template_url, number, offset_step=offset_step)
         if url:
             out.append(url)
     return out
+
+
+def _infer_offset_step(urls: list[str]) -> int | None:
+    """The records-per-page of an offset scheme, measured from the links.
+
+    Two observed offsets prove the step ("start=20" and "start=40" step by
+    20). One observation proves nothing: the template could be any page, so
+    the caller falls back to :func:`with_page`'s documented guess instead.
+    """
+    offsets = sorted({found[1] for url in urls if (found := offset_of(url))})
+    if len(offsets) < 2:
+        return None
+    return min(b - a for a, b in zip(offsets, offsets[1:]))
 
 
 def paginate(
@@ -205,9 +244,12 @@ def paginate(
     """The full next-page plan for a listing page: linked pages, then synthesised.
 
     Sites commonly render only a window of page links ("1 2 3 ... 50"), so once
-    a pattern is proven we extend it to fill the remaining budget.
+    a pattern is proven we extend it to fill the remaining budget. When a
+    "Last" link declared the true page count, extension means filling the gap
+    *between* the window and that last page - never inventing pages past the
+    end the site itself stated.
     """
-    linked = discover_pagination(page, base_url, limit=limit)
+    linked, known_last = _discover(page, base_url, limit=limit, same_domain_only=True)
     if len(linked) >= limit or not allow_synthesis:
         return linked[:limit]
 
@@ -219,10 +261,36 @@ def paginate(
     if not template:
         return linked
 
-    highest = max(
-        [page_number_of(url) or 0 for url in linked] + [page_number_of(template) or 0]
-    )
-    extra = synthesize_pagination(template, start=highest + 1, count=limit - len(linked))
+    offset_step = _infer_offset_step([base_url, *linked]) if offset_of(template) else None
+    current = page_number_of(base_url) or 1
+
+    if known_last is not None:
+        # "1 2 3 ... 50": the linked window plus a last page. The missing
+        # listings live on pages 4..49, so those are what get synthesised.
+        have = {page_number_of(url) for url in linked}
+        have.add(current)
+        extra: list[str] = []
+        for number in range(current + 1, known_last + 1):
+            if len(extra) >= limit - len(linked):
+                break
+            if number in have:
+                continue
+            url = with_page(template, number, offset_step=offset_step)
+            if url:
+                extra.append(url)
+    else:
+        highest = max(
+            [page_number_of(url) or 0 for url in linked] + [page_number_of(template) or 0]
+        )
+        if offset_step:
+            # An offset URL carries no page number, so the highest observed
+            # offset is what marks how far the links already reach.
+            offsets = [found[1] for url in [base_url, *linked] if (found := offset_of(url))]
+            highest = max(highest, max(offsets) // offset_step + 1)
+        extra = synthesize_pagination(
+            template, start=highest + 1, count=limit - len(linked),
+            offset_step=offset_step,
+        )
 
     seen = {url.rstrip("/").lower() for url in linked}
     seen.add(base_url.rstrip("/").lower())

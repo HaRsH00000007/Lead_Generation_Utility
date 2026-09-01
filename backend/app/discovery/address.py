@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from ..scraper.source_analyzer import US_STATES
+from ..scraper.source_analyzer import MAJOR_CITIES, US_STATES
 
 #: Canonical two-letter code -> full state name.
 STATE_NAMES: dict[str, str] = {abbrev: name.title() for name, abbrev in US_STATES.items()}
@@ -90,6 +90,19 @@ _US_ZIP = re.compile(r"\b(\d{5})(?:-\d{4})?\b")
 _UK_POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", re.I)
 _CA_POSTCODE = re.compile(r"\b([A-Z]\d[A-Z]\s*\d[A-Z]\d)\b", re.I)
 
+#: "St. Louis", "St Paul", "Saint Petersburg" - a Saint-prefixed place name.
+#: Only the capitalised form counts; "st" followed by lower case is far more
+#: likely the tail of a street line.
+_SAINT_CITY_RE = re.compile(r"^(?:[Ss][Tt]e?\.?|[Ss]aint)\s+[A-Z]")
+
+#: US cities that can vouch for a bare trailing state code ("New York NY").
+#: MAJOR_CITIES lists its US cities first; the international block starts at
+#: "london".
+_US_CITIES: frozenset[str] = frozenset(
+    MAJOR_CITIES[: MAJOR_CITIES.index("london")]
+    if "london" in MAJOR_CITIES else MAJOR_CITIES
+)
+
 
 @dataclass(slots=True)
 class ParsedAddress:
@@ -142,12 +155,18 @@ def state_full_name(code: str) -> str:
 
 def _looks_like_street(part: str) -> bool:
     """True when a comma-part is a street line, not a place name."""
-    tokens = re.findall(r"[a-z0-9']+", part.lower())
+    text = part.strip()
+    tokens = re.findall(r"[a-z0-9']+", text.lower())
     if not tokens:
         return True
     # A leading house number is the clearest signal.
     if tokens[0].isdigit() or re.fullmatch(r"\d+[a-z]?", tokens[0]):
         return True
+    # "St. Louis" is Saint Louis, not a street: without a house number the
+    # leading "St." is a place-name prefix, so only the *remaining* tokens can
+    # make this a street line ("St. Charles Street" still is one).
+    if _SAINT_CITY_RE.match(text):
+        return any(token in STREET_WORDS for token in tokens[1:])
     return any(token in STREET_WORDS for token in tokens)
 
 
@@ -212,11 +231,22 @@ def parse_address(address: str, *, hint_country: str = "") -> ParsedAddress:
         result.state_name = state_full_name(state)
         parts.pop()
     else:
-        # "New York NY" or "Albany NY" - a trailing code inside the last part.
+        # "New York NY" or "Albany NY 12207" - a trailing code inside the last
+        # part, with no comma to vouch for it. That shape lies: "New Delhi IN"
+        # ends in India's ISO code, not Indiana. The code is only believed
+        # with corroboration - a US ZIP (or Canadian postcode) already read
+        # from the address, or a recognised US city standing in front of it.
         match = re.search(r"\b([A-Za-z]{2})$", parts[-1])
         if match:
             candidate = normalize_state(match.group(1))
-            if candidate:
+            head = parts[-1][: match.start()].strip(" ,.").lower()
+            corroborated = bool(
+                (result.postal_code
+                 and (_US_ZIP.fullmatch(result.postal_code)
+                      or _CA_POSTCODE.fullmatch(result.postal_code)))
+                or head in _US_CITIES
+            )
+            if candidate and corroborated:
                 result.state = candidate
                 result.state_name = state_full_name(candidate)
                 parts[-1] = parts[-1][: match.start()].strip(" ,")

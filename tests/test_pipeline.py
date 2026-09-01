@@ -115,8 +115,11 @@ class TestScoring:
         assert score == 0 and "disposable_address" in reasons
 
     def test_reasons_are_recorded(self):
+        # website/contact_page_url corroborate company_domain: the +8 is only
+        # awarded when the domain claim does not merely mirror the email.
         lead = make_lead(job_title="Managing Partner", page_kind="team", confidence=90,
-                         extraction_method="mailto")
+                         extraction_method="mailto", website="https://acmelaw.com",
+                         contact_page_url="https://acmelaw.com/team")
         score, reasons = score_lead(lead)
         assert "named_contact" in reasons
         assert "senior_decision_maker_title" in reasons

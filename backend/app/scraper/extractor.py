@@ -85,6 +85,11 @@ PHONE_RE = re.compile(
 )
 TEL_HREF_RE = re.compile(r"^tel:(.+)$", re.I)
 
+# Digit runs that are calendar dates or postal codes, not phone numbers.
+# "2026-08-27" and "12345-6789" both survive a digits-only length check.
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_ZIP_PLUS4_RE = re.compile(r"\b\d{5}-\d{4}\b")
+
 # Strings that look like phone numbers but are not.
 _NON_PHONE_CONTEXT = re.compile(
     r"(?:©|copyright|\bltd\b|\bllc\b|suite|ste\.|zip|postal|ein|tax id|vat|"
@@ -407,6 +412,12 @@ def normalize_phone(raw: str) -> str:
         raw = raw[: ext_match.start()]
 
     has_plus = raw.strip().startswith("+")
+    stripped = raw.strip(" \t\r\n.,;:")
+    # An ISO date ("2026-08-27") or a ZIP+4 ("12345-6789") is exactly the
+    # shape the phone regex likes, so reject on the raw form before the
+    # hyphens are lost to digit-stripping.
+    if _ISO_DATE_RE.fullmatch(stripped) or _ZIP_PLUS4_RE.fullmatch(stripped):
+        return ""
     digits = re.sub(r"\D", "", raw)
     if not digits:
         return ""
@@ -416,6 +427,10 @@ def normalize_phone(raw: str) -> str:
     if len(set(digits)) <= 1:
         return ""
     if re.fullmatch(r"(?:19|20)\d{2}", digits):
+        return ""
+    # Eight digits reading as a plausible YYYYMMDD ("20260827") are a date
+    # whose separators were already stripped, not a phone number.
+    if len(digits) == 8 and re.fullmatch(r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])", digits):
         return ""
 
     if has_plus:
@@ -458,9 +473,13 @@ def looks_like_person_name(value: str) -> bool:
         re.I,
     ):
         return False
-    # Acronyms and shouty labels are not names.
+    # Shouty labels are not names - but ALL-CAPS staff directories publish
+    # real people that way ("JOHN SMITH"). Re-check the title-cased form, so
+    # a genuine name survives while acronyms and labels still fail on the
+    # stopword/label checks above and below.
     if any(len(t) > 1 and t.isupper() for t in value.split()):
-        return False
+        titled = value.title()
+        return titled != value and looks_like_person_name(titled)
     tokens = [t for t in re.split(r"\s+", value) if t]
     if not 2 <= len(tokens) <= 4:
         return False
@@ -473,7 +492,9 @@ def looks_like_person_name(value: str) -> bool:
             continue
         if bare in NAME_STOPWORDS:
             return False
-        if not re.fullmatch(r"[a-z][a-z'’\-]*", bare):
+        # Unicode-aware: "José", "Müller" and "Nguyễn" are names too, so the
+        # test is "letters, plus name punctuation", not [a-z].
+        if not (bare[0].isalpha() and all(ch.isalpha() or ch in "'’-" for ch in bare)):
             return False
         if not token[0].isupper():
             return False

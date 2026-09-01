@@ -12,24 +12,26 @@ hundred, cannot abort the run.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from ..config import Settings, settings as default_settings
 from ..constants import DomainStatus, EmailType, JobStage, JobStatus, SourceType
 from ..models.job import CrawlPage, DiscoveredDomain, LeadJob, SourcePage
 from ..models.lead import Lead
 from ..scraper.crawler import DomainCrawlResult
-from ..scraper.deduplicator import deduplicate
+from ..scraper.deduplicator import _person_rank, deduplicate, person_key
 from ..scraper.extractor import PageExtraction
 from ..crawler.config import BrowserLane
 from ..scraper.fetcher import Fetcher, browser_lane
-from ..scraper.normalizer import NormalizedLead, build_leads, company_name_key
-from ..scraper.scorer import is_low_quality, score_all
+from ..scraper.normalizer import NormalizedLead, build_leads, company_name_key, merge_leads
+from ..scraper.scorer import apply_score, is_low_quality, score_all
 from ..scraper.source_analyzer import SearchIntent, relevance_for
 from ..scraper.validators import registrable_domain
 from ..discovery.engine import DiscoveryEngine, DiscoveryOutcome
@@ -65,6 +67,18 @@ from .crawl_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Leads persisted per transaction, so one bad row can be isolated without
+#: rolling back a whole run's worth of inserts.
+LEAD_STORE_CHUNK = 200
+
+
+class JobDeletedError(RuntimeError):
+    """The job row disappeared mid-run (e.g. deleted through the API).
+
+    There is nothing left to report to, so the pipeline aborts quietly
+    instead of surfacing a PIPELINE_ERROR nobody can see.
+    """
 
 
 def _utc_now_iso() -> str:
@@ -246,6 +260,14 @@ class ExtractionPipeline:
         #: is a single company - used to stop crawled sites inheriting it.
         self._source_company_name = ""
         self._db_job_pk: int | None = None
+        #: Run-level dedupe index mirroring :func:`deduplicate`, so each
+        #: domain's leads can be persisted the moment the domain completes
+        #: (see _checkpoint_leads) instead of only at the end of the run.
+        self._ckpt_by_email: dict[str, NormalizedLead] = {}
+        #: person-key -> email-key of the currently winning address.
+        self._ckpt_by_person: dict[str, str] = {}
+        #: Email keys already written to the leads table by a checkpoint.
+        self._stored_emails: set[str] = set()
         self._started = time.perf_counter()
 
     # -- cancellation ------------------------------------------------------
@@ -272,6 +294,8 @@ class ExtractionPipeline:
         except asyncio.CancelledError:
             await self._finish_cancelled()
             raise
+        except JobDeletedError:
+            log.info("job.row_missing job_id=%s - aborting quietly", self.job_id)
         except SourceUnavailableError as exc:
             await self._finish_failed(str(exc), exc.code, hint=exc.hint)
         except Exception as exc:  # pragma: no cover - defensive
@@ -793,7 +817,29 @@ class ExtractionPipeline:
 
         probe = GeoProbe(fetcher, config=self.settings,
                          crawl_config=self.crawl_config, intent=structured)
-        results = await probe.probe_many(crawlable, should_stop=self.cancelled)
+
+        # A wide probe can run for minutes; without a heartbeat the job sits
+        # frozen at the same message and looks wedged. Writes are throttled so
+        # hundreds of fast companies do not each cost a DB write.
+        probed = 0
+        last_beat = 0.0
+
+        async def on_probe_result(_candidate, _result) -> None:
+            nonlocal probed, last_beat
+            probed += 1
+            now = time.monotonic()
+            if probed < len(crawlable) and now - last_beat < 2.0:
+                return
+            last_beat = now
+            await self._set_status(
+                JobStatus.RUNNING, JobStage.RESOLVING_PROFILES,
+                min(29, 27 + int(2 * probed / max(1, len(crawlable)))),
+                f"Checking company locations... {probed}/{len(crawlable)} probed.",
+            )
+
+        results = await probe.probe_many(
+            crawlable, should_stop=self.cancelled, on_result=on_probe_result
+        )
         self._geo_results = results
         self._raise_if_cancelled()
 
@@ -961,9 +1007,16 @@ class ExtractionPipeline:
         collected: list[NormalizedLead] = list(source_leads)
         progress = CrawlProgress()
 
+        # Leads printed on the source pages exist before any domain completes;
+        # checkpoint them first so a run killed mid-crawl keeps them too.
+        await self._checkpoint_leads(source_leads)
+
         async def on_domain_done(target: DomainTarget, result: DomainCrawlResult, prog: CrawlProgress) -> None:
             leads = self._leads_from_domain(intent, target, result)
             collected.extend(leads)
+            # Persist this domain's leads now, in their own transaction: a run
+            # killed mid-crawl must keep what its finished domains found.
+            await self._checkpoint_leads(leads)
             await self._persist_domain_result(target, result, len(leads))
             done, total = prog.domains_done, max(1, prog.domains_total)
             pct = 25 + int(60 * done / total)
@@ -1207,7 +1260,11 @@ class ExtractionPipeline:
         if self._db_job_pk is None:
             row = session.execute(
                 select(LeadJob.id).where(LeadJob.job_id == self.job_id)
-            ).scalar_one()
+            ).scalar_one_or_none()
+            if row is None:
+                # The row was deleted under us - abort quietly, not with a
+                # PIPELINE_ERROR written to a job that no longer exists.
+                raise JobDeletedError(self.job_id)
             self._db_job_pk = row
         return self._db_job_pk
 
@@ -1357,80 +1414,190 @@ class ExtractionPipeline:
 
         await asyncio.to_thread(write)
 
+    # -- incremental checkpointing ------------------------------------------
+    async def _checkpoint_leads(self, new_leads: list[NormalizedLead]) -> None:
+        """Persist one batch of leads the moment its domain completes.
+
+        Before this existed, every lead lived only in memory until the final
+        store: a run killed mid-crawl lost everything its finished domains had
+        found. Each batch now runs through a run-level index that mirrors the
+        end-of-run :func:`deduplicate` - email merges are applied identically
+        (merge_leads is idempotent, so the final pass repeating them changes
+        nothing) and person-duplicates are skipped - then the survivors are
+        written in their own transaction. The final store reconciles anything
+        this snapshot got approximately right (see _store_leads).
+        """
+        fresh: list[NormalizedLead] = []
+        for lead in new_leads:
+            key = lead.key()
+            if not key:
+                continue
+            existing = self._ckpt_by_email.get(key)
+            if existing is not None:
+                # Exactly the email level of deduplicate(), applied early.
+                merge_leads(existing, lead)
+                continue
+            self._ckpt_by_email[key] = lead
+            pkey = person_key(lead)
+            if pkey:
+                winner = self._ckpt_by_person.get(pkey)
+                if winner is None:
+                    self._ckpt_by_person[pkey] = key
+                elif _person_rank(lead) > _person_rank(self._ckpt_by_email[winner]):
+                    self._ckpt_by_person[pkey] = key
+                else:
+                    # Same human, weaker address: the final dedupe will merge
+                    # this into the winner, so storing it now would be churn.
+                    continue
+            fresh.append(lead)
+
+        rows: list[dict] = []
+        for lead in fresh:
+            if lead.key() in self._stored_emails:
+                continue
+            # Score a shallow copy: the shared object must stay unscored so
+            # the final pass ranks person-duplicates exactly as it does today
+            # (scoring there happens only after deduplication).
+            probe = copy.copy(lead)
+            apply_score(probe)
+            if is_low_quality(probe, self.settings.min_lead_score):
+                continue
+            rows.append(self._lead_row_values(probe))
+            self._stored_emails.add(lead.key())
+        if rows:
+            await asyncio.to_thread(self._persist_lead_rows, rows)
+            # A best-effort count for a run that never reaches the finish
+            # line; a completed run overwrites it with the canonical figure.
+            self.counters.final_leads = len(self._stored_emails)
+
+    @staticmethod
+    def _lead_row_values(lead: NormalizedLead) -> dict:
+        """Column values for one stored lead; ``job_id`` is added at write time.
+
+        List fields are copied because other domains keep merging into the
+        shared objects while a checkpoint write is in flight.
+        """
+        return {
+            "email": lead.email,
+            "email_type": lead.email_type,
+            "first_name": lead.first_name[:120],
+            "last_name": lead.last_name[:120],
+            "full_name": lead.full_name[:200],
+            "job_title": lead.job_title[:200],
+            "company_name": lead.company_name[:255],
+            "company_domain": lead.company_domain[:255],
+            "website": lead.website,
+            "phone": lead.phone[:64],
+            "mobile": lead.mobile[:64],
+            "linkedin_url": lead.linkedin_url,
+            "facebook_url": lead.facebook_url,
+            "instagram_url": lead.instagram_url,
+            "x_url": lead.x_url,
+            "youtube_url": lead.youtube_url,
+            "address": lead.address,
+            "city": lead.city[:120],
+            "state": lead.state[:120],
+            "country": lead.country[:120],
+            "search_city": lead.search_city[:120],
+            "search_state": lead.search_state[:120],
+            "search_country": lead.search_country[:120],
+            "area_match": lead.area_match[:16],
+            "postal_code": lead.postal_code[:32],
+            "industry": lead.industry[:120],
+            "business_category": lead.business_category[:120],
+            "description": lead.description,
+            "source_url": lead.source_url,
+            "source_domain": lead.source_domain[:255],
+            "source_type": lead.source_type[:32],
+            "source_name": lead.source_name[:160],
+            "geo_tier": lead.geo_tier[:16],
+            "geo_confidence": lead.geo_confidence[:24],
+            "geo_matched_on": lead.geo_matched_on[:200],
+            "geo_source_url": lead.geo_source_url,
+            "discovery_sources": list(lead.discovery_sources[:20]),
+            "directory_profile_url": lead.directory_profile_url,
+            "company_website": lead.company_website,
+            "discovered_at": lead.discovered_at[:40],
+            "discovered_from_url": lead.discovered_from_url,
+            "contact_page_url": lead.contact_page_url,
+            "profile_page_url": lead.profile_page_url,
+            "page_kind": lead.page_kind[:32],
+            "all_source_urls": list(lead.all_source_urls[:20]),
+            "extraction_method": lead.extraction_method[:32],
+            "association": lead.association[:48],
+            "extraction_timestamp": lead.extraction_timestamp[:40],
+            "lead_score": lead.lead_score,
+            "score_reasons": list(lead.score_reasons),
+            "relevance_score": lead.relevance_score,
+            "relevance_reasons": list(lead.relevance_reasons),
+            "confidence": lead.confidence,
+            "is_inferred_email": lead.is_inferred_email,
+            "inferred_email": lead.inferred_email[:320],
+        }
+
+    def _persist_lead_rows(self, rows: list[dict]) -> None:
+        """Insert lead rows in small transactions, isolating any bad row.
+
+        A chunk that trips the (job_id, email) unique index - or anything
+        else the database refuses - is retried row by row, so one bad row
+        costs only itself instead of rolling back the whole batch.
+        """
+        for start in range(0, len(rows), LEAD_STORE_CHUNK):
+            chunk = rows[start:start + LEAD_STORE_CHUNK]
+            try:
+                with session_scope() as session:
+                    pk = self._job_pk(session)
+                    session.add_all([Lead(job_id=pk, **values) for values in chunk])
+            except IntegrityError:
+                for values in chunk:
+                    try:
+                        with session_scope() as session:
+                            pk = self._job_pk(session)
+                            session.add(Lead(job_id=pk, **values))
+                    except IntegrityError as exc:
+                        logger.warning(
+                            "lead.store_skipped job_id=%s email=%s: %s",
+                            self.job_id, values.get("email", ""), exc.orig,
+                        )
+
     def _store_leads(self, leads: list[NormalizedLead]) -> None:
-        """Bulk-insert the final leads in one transaction."""
-        if not leads:
+        """Persist the final lead set, reconciling with the checkpointed rows.
+
+        Domains checkpoint their leads as they complete, so most rows already
+        exist by now. This pass makes the stored set exactly what the
+        end-of-run dedupe/score/filter decided: checkpoint rows the final
+        dedupe merged away are removed, survivors are refreshed with their
+        fully merged field values, and anything not yet stored is inserted.
+        """
+        if not leads and not self._stored_emails:
             return
+        keep: dict[str, NormalizedLead] = {}
+        for lead in leads:
+            key = lead.key()
+            if key and key not in keep:
+                keep[key] = lead
+
+        to_insert: list[dict] = []
         with session_scope() as session:
             pk = self._job_pk(session)
-            rows = []
-            seen: set[str] = set()
-            for lead in leads:
-                key = lead.email.lower()
-                if key in seen:
-                    continue
-                seen.add(key)
-                rows.append(
-                    Lead(
-                        job_id=pk,
-                        email=lead.email,
-                        email_type=lead.email_type,
-                        first_name=lead.first_name[:120],
-                        last_name=lead.last_name[:120],
-                        full_name=lead.full_name[:200],
-                        job_title=lead.job_title[:200],
-                        company_name=lead.company_name[:255],
-                        company_domain=lead.company_domain[:255],
-                        website=lead.website,
-                        phone=lead.phone[:64],
-                        mobile=lead.mobile[:64],
-                        linkedin_url=lead.linkedin_url,
-                        facebook_url=lead.facebook_url,
-                        instagram_url=lead.instagram_url,
-                        x_url=lead.x_url,
-                        youtube_url=lead.youtube_url,
-                        address=lead.address,
-                        city=lead.city[:120],
-                        state=lead.state[:120],
-                        country=lead.country[:120],
-                        search_city=lead.search_city[:120],
-                        search_state=lead.search_state[:120],
-                        search_country=lead.search_country[:120],
-                        area_match=lead.area_match[:16],
-                        postal_code=lead.postal_code[:32],
-                        industry=lead.industry[:120],
-                        business_category=lead.business_category[:120],
-                        description=lead.description,
-                        source_url=lead.source_url,
-                        source_domain=lead.source_domain[:255],
-                        source_type=lead.source_type[:32],
-                        source_name=lead.source_name[:160],
-                        geo_tier=lead.geo_tier[:16],
-                        geo_confidence=lead.geo_confidence[:24],
-                        geo_matched_on=lead.geo_matched_on[:200],
-                        geo_source_url=lead.geo_source_url,
-                        discovery_sources=lead.discovery_sources[:20],
-                        directory_profile_url=lead.directory_profile_url,
-                        company_website=lead.company_website,
-                        discovered_at=lead.discovered_at[:40],
-                        discovered_from_url=lead.discovered_from_url,
-                        contact_page_url=lead.contact_page_url,
-                        profile_page_url=lead.profile_page_url,
-                        page_kind=lead.page_kind[:32],
-                        all_source_urls=lead.all_source_urls[:20],
-                        extraction_method=lead.extraction_method[:32],
-                        association=lead.association[:48],
-                        extraction_timestamp=lead.extraction_timestamp[:40],
-                        lead_score=lead.lead_score,
-                        score_reasons=lead.score_reasons,
-                        relevance_score=lead.relevance_score,
-                        relevance_reasons=lead.relevance_reasons,
-                        confidence=lead.confidence,
-                        is_inferred_email=lead.is_inferred_email,
-                        inferred_email=lead.inferred_email[:320],
-                    )
-                )
-            session.add_all(rows)
+            existing = {
+                row.email.lower().strip(): row
+                for row in session.execute(
+                    select(Lead).where(Lead.job_id == pk)
+                ).scalars()
+            }
+            for key, row in existing.items():
+                if key not in keep:
+                    session.delete(row)
+            for key, lead in keep.items():
+                values = self._lead_row_values(lead)
+                row = existing.get(key)
+                if row is None:
+                    to_insert.append(values)
+                else:
+                    for name, value in values.items():
+                        setattr(row, name, value)
+        self._persist_lead_rows(to_insert)
 
     # -- terminal states ----------------------------------------------------
     async def _finalize(self, status: JobStatus, message: str, error: str = "", error_code: str = "") -> None:

@@ -1,0 +1,21 @@
+{
+  "_comment": "Feeder + query spec for `python -m pipeline.cli discover --queries this.json`. Every feeder whose credentials/inputs are missing is skipped with a note, so the same file runs in dev (free feeders only) and in production (all feeders). Set DataForSEO creds via PIPELINE_DATAFORSEO_LOGIN / PIPELINE_DATAFORSEO_PASSWORD to enable the SERP feeder; point RegistryFeeder at a normalized CSV dump.",
+
+  "feeders": [
+    { "name": "common_crawl" },
+    { "name": "serp" },
+    { "name": "directory" },
+    { "name": "registry", "label": "companies_house", "seed_file": "seeds/companies_house.csv" }
+  ],
+
+  "queries": [
+    { "pattern": "*.co.uk/contact*", "industry": "accounting", "country": "GB" },
+    { "pattern": "*.com/attorneys*",  "industry": "legal",      "country": "US" },
+
+    { "term": "accounting firms", "location": "Manchester",   "industry": "accounting" },
+    { "term": "law firms",        "location": "Chicago",      "industry": "legal" },
+    { "term": "recruitment agencies", "location": "London",   "industry": "recruitment" },
+
+    { "term": "chartered accountants in Birmingham", "industry": "accounting" }
+  ]
+}

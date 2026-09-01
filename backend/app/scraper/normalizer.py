@@ -7,6 +7,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 from ..constants import EmailType, ExtractionMethod
+from ..discovery.address import COUNTRY_CODES, merge_address, normalize_state
+from ..discovery.geography import (
+    METRO_MEMBERS,
+    GeoTier,
+    classify_geography,
+    target_geography,
+)
 from .extractor import PageExtraction, PersonCandidate, split_name
 from .parser import collapse_whitespace
 from .validators import classify_email_type, is_valid_email, registrable_domain
@@ -161,49 +168,6 @@ def normalize_url_field(value: str) -> str:
     return value[:500]
 
 
-#: State/province abbreviations we can match a spelled-out name against. Only
-#: the ones our queries actually produce; this is a matcher, not a gazetteer.
-_STATE_ABBREVIATIONS = {
-    "new york": "NY", "california": "CA", "texas": "TX", "florida": "FL",
-    "illinois": "IL", "new jersey": "NJ", "massachusetts": "MA",
-    "pennsylvania": "PA", "georgia": "GA", "washington": "WA",
-    "ontario": "ON", "quebec": "QC", "british columbia": "BC",
-}
-
-#: Country spellings that mean the United States.
-_US_NAMES = {"us", "usa", "u.s.", "u.s.a.", "united states", "united states of america"}
-
-#: The state a searched-for city implies, so "New York City" can accept a firm
-#: whose address only says "NY". Covers the cities our query parser recognises
-#: as US metros; anything absent simply falls through to city matching.
-_CITY_STATE = {
-    "new york": "NY", "new york city": "NY", "brooklyn": "NY", "queens": "NY",
-    "bronx": "NY", "manhattan": "NY", "staten island": "NY", "albany": "NY",
-    "los angeles": "CA", "san francisco": "CA", "san diego": "CA",
-    "san jose": "CA", "sacramento": "CA", "oakland": "CA", "long beach": "CA",
-    "fresno": "CA", "chicago": "IL", "houston": "TX", "dallas": "TX",
-    "austin": "TX", "san antonio": "TX", "fort worth": "TX", "el paso": "TX",
-    "arlington": "TX", "philadelphia": "PA", "phoenix": "AZ", "tucson": "AZ",
-    "mesa": "AZ", "jacksonville": "FL", "miami": "FL", "tampa": "FL",
-    "boston": "MA", "seattle": "WA", "denver": "CO", "atlanta": "GA",
-    "detroit": "MI", "columbus": "OH", "cleveland": "OH", "charlotte": "NC",
-    "raleigh": "NC", "nashville": "TN", "memphis": "TN", "baltimore": "MD",
-    "milwaukee": "WI", "minneapolis": "MN", "portland": "OR",
-    "las vegas": "NV", "new orleans": "LA", "louisville": "KY",
-    "oklahoma city": "OK", "tulsa": "OK", "kansas city": "MO", "omaha": "NE",
-    "wichita": "KS", "indianapolis": "IN", "albuquerque": "NM",
-    "virginia beach": "VA", "washington": "DC",
-}
-
-#: Places that answer a search for the metro they belong to. A firm in
-#: Brooklyn is a New York City firm; calling it out-of-area would be wrong.
-_METRO_ALIASES = {
-    "new york city": {"new york", "brooklyn", "queens", "bronx", "manhattan",
-                      "staten island", "long island city", "nyc"},
-    "new york": {"new york city", "brooklyn", "queens", "bronx", "manhattan",
-                 "staten island", "nyc"},
-}
-
 IN_AREA = "IN_AREA"
 OUT_OF_AREA = "OUT_OF_AREA"
 AREA_UNKNOWN = "UNKNOWN"
@@ -211,6 +175,19 @@ AREA_UNKNOWN = "UNKNOWN"
 
 def _norm(value: str) -> str:
     return (value or "").strip().lower().rstrip(".")
+
+
+#: ISO code -> a spelling ``normalize_country`` recognises, so a lead whose
+#: country field already holds "GB" compares the same as one holding "United
+#: Kingdom". Extraction stores ISO codes; the matcher speaks names.
+_ISO_COUNTRY_NAMES: dict[str, str] = {}
+for _name, _code in COUNTRY_CODES.items():
+    _ISO_COUNTRY_NAMES.setdefault(_code.lower(), _name)
+
+
+def _country_for_matching(value: str) -> str:
+    text = _norm(value)
+    return _ISO_COUNTRY_NAMES.get(text, text)
 
 
 def classify_area(
@@ -232,57 +209,54 @@ def classify_area(
 
     Matching is deliberately generous - a firm in Brooklyn answers a New York
     City search, and a state match is enough when the city does not line up.
+
+    The comparisons delegate to :func:`app.discovery.geography.classify_geography`,
+    which parses the address into named components instead of substring-scanning
+    it. Scanning is what once made "1 Arlington Street, London" answer an
+    Arlington search - a street name is not a city.
     """
     if not (search_city or search_state or search_country):
         return AREA_UNKNOWN
 
-    city, state = _norm(company_city), _norm(company_state)
-    country, address = _norm(company_country), _norm(company_address)
-    want_city, want_state = _norm(search_city), _norm(search_state)
-    want_country = _norm(search_country)
-
-    if not (city or state or country or address):
+    if not (_norm(company_city) or _norm(company_state) or _norm(company_country)
+            or _norm(company_address)):
         return AREA_UNKNOWN
 
-    # A city implies its state, so "New York City" accepts an address that
-    # only says NY - and implies its country, so a GB firm is still refused.
-    if not want_state:
-        want_state = (_CITY_STATE.get(want_city, "") or "").lower()
-    if not want_country and want_city in _CITY_STATE:
-        want_country = "us"
+    company_country = _country_for_matching(company_country)
+    search_country = _country_for_matching(search_country)
+    want_city, want_state, _ = target_geography(search_city, search_state, search_country)
 
-    # Country is the cheapest disqualifier: a GB company cannot answer a US
-    # search, whatever its city string says.
-    if want_country and country:
-        want_us = want_country in _US_NAMES
-        is_us = country in _US_NAMES
-        if want_us != is_us or (not want_us and country != want_country):
+    # A same-named city in the wrong state is a coincidence, not a match:
+    # "Washington, PA" does not answer a Washington DC search. Metro members
+    # are exempt because metros legitimately cross state lines (Newark, NJ is
+    # a New York City lead).
+    addr = merge_address(city=company_city, state=company_state,
+                         country=company_country, address=company_address)
+    want_state_code = normalize_state(want_state)
+    company_state_code = normalize_state(addr.state)
+    if want_state_code and company_state_code and company_state_code != want_state_code:
+        members = METRO_MEMBERS.get(want_city, frozenset())
+        if _norm(addr.city) not in members:
             return OUT_OF_AREA
 
-    # State, including the spelled-out form ("New York" -> NY).
-    if want_state:
-        wanted = {want_state, _STATE_ABBREVIATIONS.get(want_state, want_state).lower()}
-        wanted |= {k for k, v in _STATE_ABBREVIATIONS.items() if v.lower() == want_state}
-        if state and state in wanted:
-            return IN_AREA
-
-    if want_city:
-        # "new york city" should match "new york", and either should match an
-        # address that names the city.
-        variants = {want_city, want_city.replace(" city", "").strip()}
-        variants |= _METRO_ALIASES.get(want_city, set())
-        if city and any(v and v in city for v in variants):
-            return IN_AREA
-        if address and any(v and v in address for v in variants):
-            return IN_AREA
-        # A state match still counts when the query named a city inside it.
-        if want_state and state and state in {want_state, _STATE_ABBREVIATIONS.get(want_state, "").lower()}:
-            return IN_AREA
-
-    # Something is published, and none of it matched.
-    if city or state or (country and want_country):
-        return OUT_OF_AREA
-    return AREA_UNKNOWN
+    verdict = classify_geography(
+        company_city=company_city,
+        company_state=company_state,
+        company_country=company_country,
+        company_address=company_address,
+        search_city=search_city,
+        search_state=search_state,
+        search_country=search_country,
+    )
+    if verdict.tier in (GeoTier.EXACT_CITY, GeoTier.METRO_AREA, GeoTier.STATE):
+        return IN_AREA
+    if verdict.tier is GeoTier.COUNTRY:
+        # The right country answers a country-only search; when the search
+        # named a city or state, matching only the country is not enough.
+        return IN_AREA if not (want_city or want_state) else OUT_OF_AREA
+    if verdict.tier is GeoTier.UNKNOWN:
+        return AREA_UNKNOWN
+    return OUT_OF_AREA
 
 
 def build_leads(
@@ -334,7 +308,10 @@ def build_leads(
             company_name=resolved_company,
             company_domain=domain,
             website=normalize_url_field(extraction.website or (f"https://{domain}" if domain else "")),
-            phone=extraction.phones[0] if extraction.phones else "",
+            # Deliberately blank here: a page-level phone is only attached
+            # after the loop, when the page produced a single lead. Card-level
+            # phones (person.phone below) always win.
+            phone="",
             address=extraction.address,
             # The company's own address only. Falling back to the search city
             # here is what produced "New York City, GB" for a firm in Harrow.
@@ -391,6 +368,13 @@ def build_leads(
                 lead.description = person.description[:600]
 
         leads.append(lead)
+
+    # A page-level phone belongs to the page, not to every address on it.
+    # Smearing the first phone across a directory's worth of leads gave ten
+    # different firms one company's number; only a single-lead page makes the
+    # attachment defensible. Leads whose own card held a phone already have it.
+    if len(leads) == 1 and extraction.phones and not leads[0].phone:
+        leads[0].phone = extraction.phones[0]
 
     return leads
 

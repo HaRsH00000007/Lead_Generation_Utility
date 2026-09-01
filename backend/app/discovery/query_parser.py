@@ -162,6 +162,10 @@ _CITY_CANDIDATES = tuple(
     sorted({*MAJOR_CITIES, *_EXTRA_US_CITIES}, key=len, reverse=True)
 )
 
+# State codes that double as capitalised English words. Uppercase alone is not
+# enough to trust these - only a leading comma ("Nashville, IN") is.
+_AMBIGUOUS_STATE_TOKENS = frozenset({"IN", "OR", "ME", "OK", "HI", "OH"})
+
 
 def parse_query(query: str) -> StructuredIntent:
     """Turn a raw search phrase into a StructuredIntent."""
@@ -268,13 +272,25 @@ def _extract_location(text: str, raw: str = "") -> tuple[str, str, str, str]:
     if not state and raw:
         # A two-letter abbreviation only counts when the user actually wrote it
         # in capitals ("Chicago, IL"). Lower-case "in", "at", "or", "me" are
-        # English words that collide with IN, AT, OR and ME.
+        # English words that collide with IN, AT, OR and ME - and an all-caps
+        # query capitalises those words too, so "SOFTWARE COMPANIES IN AUSTIN"
+        # proves nothing about Indiana. Only a comma keeps the claim alive
+        # ("Nashville, IN" is unambiguous whatever the casing).
         abbrevs = set(US_STATES.values())
-        for match in re.finditer(r"(?:,\s*|\s)([A-Z]{2})\b", raw):
-            if match.group(1) in abbrevs:
-                state = match.group(1)
-                remaining = re.sub(rf"\b{match.group(1).lower()}\b", " ", remaining, count=1)
-                break
+        raw_is_all_caps = raw == raw.upper()
+        for match in re.finditer(r"(,\s*|\s)([A-Z]{2})\b", raw):
+            token = match.group(2)
+            if token not in abbrevs:
+                continue
+            comma_preceded = match.group(1).startswith(",")
+            if not comma_preceded:
+                if raw_is_all_caps:
+                    continue
+                if token in _AMBIGUOUS_STATE_TOKENS:
+                    continue
+            state = token
+            remaining = re.sub(rf"\b{token.lower()}\b", " ", remaining, count=1)
+            break
 
     # "in <place>" that we do not recognise is still a location.
     if not city and not state:

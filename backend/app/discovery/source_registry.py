@@ -269,6 +269,11 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         category_url_template="{base}/financial-services",
         access_mode=AccessMode.BROWSER,
         priority=70,
+        enabled=False,
+        notes="Measured 2026-08-21: Clutch returns HTTP 403 over plain HTTP and "
+              "the browser render also failed (see the sibling Clutch entries in "
+              "sources.json). Disabled to stop it consuming browser budget for "
+              "nothing. Re-enable only with a compliant access method.",
     ),
 
     # --- recruitment / staffing / RPO -------------------------------------
@@ -317,6 +322,11 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         category_url_template="{base}/hr",
         access_mode=AccessMode.BROWSER,
         priority=75,
+        enabled=False,
+        notes="Measured 2026-08-21: Clutch returns HTTP 403 over plain HTTP and "
+              "the browser render also failed (see the sibling Clutch entries in "
+              "sources.json). Disabled to stop it consuming browser budget for "
+              "nothing. Re-enable only with a compliant access method.",
     ),
     SourceDefinition(
         name="GoodFirms - HR & Staffing",
@@ -339,6 +349,12 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
     # page 120 (~30 new firms per page beyond a repeating sponsored block).
     # This is the structural equivalent of Chambers Associate for legal, which
     # is why it works where Clutch does not.
+    #
+    # 2026-08-24 update: themanifest.com now serves HTTP 403 on listing pages
+    # AND on robots.txt - bot protection was added after the verification
+    # above. The recruiting/HR entries below ship ``enabled=False``; the
+    # accounting verticals are disabled the same way via sources.json
+    # overrides. Re-verify before re-enabling any of them.
     SourceDefinition(
         name="The Manifest - Recruiting",
         base_url="https://themanifest.com",
@@ -353,7 +369,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         supports_location=False,
         category_url_template="{base}/hr/recruiting/agencies",
         priority=88,
-        notes="Profiles resolve to real company domains via the u= redirect.",
+        enabled=False,
+        notes="Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, "
+              "having served ~1,600 businesses per run on 2026-08-21. Bot "
+              "protection was added in between. Disabled rather than bypassed.",
     ),
     SourceDefinition(
         name="The Manifest - Accounting",
@@ -390,7 +409,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         supports_location=False,
         category_url_template="{base}/hr/outsourcing/services",
         priority=84,
-        notes="41 profiles page 1; RPO-adjacent outsourcing providers.",
+        enabled=False,
+        notes="Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, "
+              "having served ~1,600 businesses per run on 2026-08-21. Bot "
+              "protection was added in between. Disabled rather than bypassed.",
     ),
     SourceDefinition(
         name="The Manifest - HR Consulting",
@@ -406,7 +428,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         supports_location=False,
         category_url_template="{base}/hr/consulting/services",
         priority=80,
-        notes="40 profiles page 1.",
+        enabled=False,
+        notes="Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, "
+              "having served ~1,600 businesses per run on 2026-08-21. Bot "
+              "protection was added in between. Disabled rather than bypassed.",
     ),
     SourceDefinition(
         name="The Manifest - Benefits Consulting",
@@ -422,7 +447,10 @@ BUILTIN_SOURCES: tuple[SourceDefinition, ...] = (
         supports_location=False,
         category_url_template="{base}/hr/benefits-consulting/services",
         priority=74,
-        notes="40 profiles page 1.",
+        enabled=False,
+        notes="Measured 2026-08-24: HTTP 403 on listing pages AND on robots.txt, "
+              "having served ~1,600 businesses per run on 2026-08-21. Bot "
+              "protection was added in between. Disabled rather than bypassed.",
     ),
     SourceDefinition(
         name="The Manifest - Bookkeeping",

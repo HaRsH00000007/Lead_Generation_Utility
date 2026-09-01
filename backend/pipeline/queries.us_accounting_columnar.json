@@ -1,0 +1,18 @@
+{
+  "_comment": "US accounting via the Common Crawl COLUMNAR index (DuckDB over public Parquet, no throttle, no auth). Each cc_tld runs one surt-range-pruned query that returns every domain under that industry gTLD in the crawl - tens of thousands. Needs duckdb installed (pip install duckdb) and network. Run with PIPELINE_US_ONLY=true. Drop the `limit` (or raise it) to pull everything; for the very largest pulls run the same query on AWS Athena. The directory feeder adds US metros. This is the path to thousands today and lakhs with the S3/Athena backend.",
+
+  "feeders": [
+    { "name": "common_crawl_columnar" },
+    { "name": "directory" }
+  ],
+
+  "queries": [
+    { "cc_tld": "cpa",         "industry": "accounting", "country": "US", "limit": 50000 },
+    { "cc_tld": "tax",         "industry": "accounting", "country": "US", "limit": 50000 },
+    { "cc_tld": "accountant",  "industry": "accounting", "country": "US", "limit": 50000 },
+    { "cc_tld": "accountants", "industry": "accounting", "country": "US", "limit": 50000 },
+
+    { "term": "accounting firms", "location": "New York", "industry": "accounting" },
+    { "term": "CPA firms",        "location": "Chicago",  "industry": "accounting" }
+  ]
+}

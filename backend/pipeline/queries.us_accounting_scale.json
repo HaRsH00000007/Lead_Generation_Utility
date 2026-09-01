@@ -1,0 +1,26 @@
+{
+  "_comment": "Scaled US accounting discovery, free feeders only. Run with PIPELINE_US_ONLY=true so the frontier drops foreign-ccTLD firms and exports default to US-published companies. The accounting gTLDs (.cpa/.tax/.accountant/.accountants are restricted/industry TLDs) are the fast, free volume lever; the directory feeder adds US metros via the legacy engine. Raise the Common Crawl `limit` values to pull more per pattern (the public HTTP index rate-limits, so very large pulls are better served by the S3 columnar index). Add metros to widen coverage.",
+
+  "feeders": [
+    { "name": "common_crawl" },
+    { "name": "directory" }
+  ],
+
+  "queries": [
+    { "pattern": "*.cpa/",         "industry": "accounting", "country": "US", "limit": 20000 },
+    { "pattern": "*.tax/",         "industry": "accounting", "country": "US", "limit": 20000 },
+    { "pattern": "*.accountant/",  "industry": "accounting", "country": "US", "limit": 15000 },
+    { "pattern": "*.accountants/", "industry": "accounting", "country": "US", "limit": 15000 },
+
+    { "term": "accounting firms",      "location": "New York",     "industry": "accounting" },
+    { "term": "CPA firms",             "location": "Los Angeles",  "industry": "accounting" },
+    { "term": "accounting firms",      "location": "Chicago",      "industry": "accounting" },
+    { "term": "CPA firms",             "location": "Houston",      "industry": "accounting" },
+    { "term": "accounting firms",      "location": "Phoenix",      "industry": "accounting" },
+    { "term": "CPA firms",             "location": "Philadelphia", "industry": "accounting" },
+    { "term": "accounting firms",      "location": "Dallas",       "industry": "accounting" },
+    { "term": "CPA firms",             "location": "Atlanta",      "industry": "accounting" },
+    { "term": "accounting firms",      "location": "Boston",       "industry": "accounting" },
+    { "term": "CPA firms",             "location": "Seattle",      "industry": "accounting" }
+  ]
+}
